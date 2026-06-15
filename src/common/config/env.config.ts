@@ -1,0 +1,114 @@
+export interface EnvConfig {
+  NODE_ENV: 'development' | 'test' | 'production';
+  PORT: number;
+
+  DATABASE_URL: string;
+  REDIS_URL: string;
+
+  JWT_SECRET: string;
+  JWT_REFRESH_SECRET: string;
+  JWT_ACCESS_TTL: string;
+  JWT_REFRESH_TTL: string;
+
+  ENCRYPTION_KEY: string; // base64-encoded 32 bytes for AES-256-GCM
+
+  // Meta / WhatsApp (P2 onward). Required once webhook is exposed; left
+  // optional in validation so the app can boot during local scaffolding.
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_VERIFY_TOKEN?: string;
+  META_API_VERSION: string;
+
+  // Per-tenant WhatsApp send rate limiting (30 msg/min/tenant + 6s pair cooldown).
+  // Default true; set to false to bypass (e.g. for replay/test runs).
+  WHATSAPP_RATE_LIMIT_ENABLED: boolean;
+
+  // ---- Inbound message batching / debounce (improvement #5).
+  // Coalesce rapid consecutive customer messages into ONE agent turn. Each new
+  // inbound resets the window; when it elapses with no new message, the buffered
+  // text is joined in order and run through the agent once. Default 2000ms.
+  AGENT_DEBOUNCE_WINDOW_MS: number;
+
+  // ---- Per-customer prompt-injection breach escalation (improvement #4).
+  // After WARN attempts → one final warning; after STOP attempts → silent
+  // cooldown + a single SECURITY_ALERT to the owner. Counter TTL in seconds.
+  AGENT_BREACH_WARN_THRESHOLD: number;
+  AGENT_BREACH_STOP_THRESHOLD: number;
+  AGENT_BREACH_TTL_SECONDS: number;
+
+  PLATFORM_CONTROL_PHONE_NUMBER_ID?: string;
+  PLATFORM_CONTROL_WABA_ID?: string;
+  PLATFORM_CONTROL_TOKEN?: string;
+  PLATFORM_OPERATOR_EMAIL?: string;
+  PLATFORM_OPERATOR_PHONE?: string;
+
+  FRONTEND_URL: string;
+
+  // Auth refresh-token cookie. Deployment-specific:
+  //  - same-site (app+api share a domain): SameSite=lax.
+  //  - cross-site (different domains): SameSite=none + Secure (HTTPS only).
+  COOKIE_SAMESITE: 'lax' | 'strict' | 'none';
+  COOKIE_SECURE: boolean;
+  COOKIE_DOMAIN?: string;
+
+  // Email delivery (Gmail SMTP for current onboarding OTPs).
+  EMAIL_SMTP_HOST: string;
+  EMAIL_SMTP_PORT: number;
+  EMAIL_SMTP_SECURE: boolean;
+  EMAIL_SMTP_USER?: string;
+  EMAIL_SMTP_PASS?: string;
+  EMAIL_FROM?: string;
+
+  // AWS Bedrock (agent LLM — Claude via Converse API, bearer-token auth)
+  AWS_REGION?: string;
+  BEDROCK_MODEL_ID?: string;
+  AWS_BEARER_TOKEN_BEDROCK?: string;
+
+  // Legacy Google Gemini (no longer used)
+  GOOGLE_API_KEY?: string;
+  GEMINI_MODEL?: string;
+  GEMINI_FAST_MODEL?: string;
+
+  // Google OAuth (P8 — Google Sheets external inventory). Secrets optional
+  // during scaffold; GoogleOAuthService throws ServiceUnavailableException at
+  // point of use if the var is missing.
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  GOOGLE_OAUTH_REDIRECT_URI?: string;
+
+  // Flutterwave payments (P9). Secrets optional during scaffold; the provider
+  // throws a clear error at point of use if they're missing.
+  FLUTTERWAVE_SECRET_KEY?: string;
+  FLUTTERWAVE_WEBHOOK_HASH?: string;
+  // Platform revenue share, taken as the main-account commission (percentage)
+  // on each split charge. Per-seller override lives in Business.revenueSharePercent.
+  PLATFORM_REVENUE_SHARE_PERCENT: number;
+  // Setup-fee activation gate. Amounts are config — change anytime. The region
+  // (NGN for NG/Africa vs USD otherwise) is chosen from the seller's country.
+  SETUP_FEE_NGN: number;
+  SETUP_FEE_USD: number;
+  SETUP_FEE_WAIVED: boolean; // launch promo: skip the paywall, auto-activate
+  // Where Flutterwave redirects the customer after checkout (frontend route).
+  PAYMENT_REDIRECT_URL?: string;
+
+  // ---- Cloudinary (server-side signed upload for inbound WhatsApp media).
+  // Optional during scaffold; missing config in dev → webhook falls back to a
+  // base64 data URL. In production a missing key throws at point of use.
+  CLOUDINARY_CLOUD_NAME?: string;
+  CLOUDINARY_API_KEY?: string;
+  CLOUDINARY_API_SECRET?: string;
+
+  // ---- Shipping (P13 — Phase-2 logistics). Provider keys are optional in
+  // non-production; missing in dev → MockShippingProvider takes over via the
+  // router. In production a missing key throws at point of use (same idiom as
+  // FlutterwaveProvider / Meta vars).
+  TERMINAL_AFRICA_SECRET_KEY?: string;
+  TERMINAL_AFRICA_WEBHOOK_SECRET?: string;
+  // Route TShip calls to the sandbox endpoint instead of live. Defaults false.
+  TERMINAL_AFRICA_SANDBOX: boolean;
+  EASYSHIP_API_KEY?: string;
+  EASYSHIP_WEBHOOK_SECRET?: string;
+  SHIPPING_DEFAULT_ENABLED: boolean;
+  // Platform markup on quoted shipping rates (percent). 0 = pure pass-through.
+  SHIPPING_MARKUP_PERCENT: number;
+}

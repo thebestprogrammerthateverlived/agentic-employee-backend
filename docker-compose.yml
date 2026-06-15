@@ -1,0 +1,47 @@
+# Local development stack: Postgres 16 + Redis 7. Mirrors production shape
+# (Cloud SQL Postgres + Upstash/Memorystore Redis) so DATABASE_URL and
+# REDIS_URL are the only things that change when you switch environments.
+#
+# Usage:
+#   docker compose up -d           # start in background
+#   docker compose logs -f         # tail logs
+#   docker compose down            # stop, keep volumes
+#   docker compose down -v         # stop AND wipe data (destructive)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: whatsapp-agent-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: whatsapp_agent_app
+      POSTGRES_PASSWORD: dev_password_change_me
+      POSTGRES_DB: whatsapp_agent
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U whatsapp_agent_app -d whatsapp_agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: whatsapp-agent-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg_data:
+  redis_data:

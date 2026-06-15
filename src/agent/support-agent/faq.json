@@ -1,0 +1,176 @@
+[
+  {
+    "id": "add-products",
+    "question": "How do I add products to my store?",
+    "answer": "Log in to your dashboard at https://agentic-employee.org and open Inventory. You can add products one at a time using the Add product button, or upload many at once using Import CSV (template link is on the page). If you prefer Google Sheets, switch your inventory source to Google Sheets and connect a sheet — your agent reads from it directly.",
+    "tags": ["inventory", "products", "csv", "sheets", "onboarding"]
+  },
+  {
+    "id": "upload-images",
+    "question": "How do I upload product images?",
+    "answer": "Open Inventory → Add product (or Edit on an existing one). The product dialog has an image picker that uploads directly to Cloudinary. You can also paste an image URL if the photo lives somewhere else. Images are capped at 5MB.",
+    "tags": ["images", "cloudinary", "products", "inventory"]
+  },
+  {
+    "id": "low-stock-alerts",
+    "question": "Will I be notified when stock runs low?",
+    "answer": "Yes. We email you whenever a product drops to 5 or fewer (low stock) and again when it hits zero (out of stock). Alerts only fire on downward transitions, so you won't get spam every sale.",
+    "tags": ["inventory", "stock", "alerts", "notifications"]
+  },
+  {
+    "id": "google-sheets-connect",
+    "question": "How do I connect my Google Sheet inventory?",
+    "answer": "Dashboard → Inventory → toggle source to Google Sheets → Connect. You'll authorize with Google (read-only), then paste your sheet URL. We auto-detect the columns from the header row (name, price, stock, sku, category, image). The agent reads from your sheet directly — we never write to it.",
+    "tags": ["google sheets", "external inventory", "oauth", "integration"]
+  },
+  {
+    "id": "payment-not-landing",
+    "question": "A customer paid but the money hasn't landed in my bank",
+    "answer": "Flutterwave settles 95% of each paid order to your bank account, but settlement is on Flutterwave's schedule (usually T+1 for Nigerian sellers). If an order is marked PAID in your dashboard, the money is on its way. If a customer says they paid but the order is still PENDING, ask them for the transaction reference and our team will verify it manually.",
+    "tags": ["payments", "settlement", "flutterwave", "money", "bank"]
+  },
+  {
+    "id": "change-bank",
+    "question": "How do I change the bank account where my sales settle?",
+    "answer": "Dashboard → Payments → Disconnect your current subaccount, then re-create it with the new bank details. We don't yet support in-place edits because the Flutterwave subaccount is tied to a single bank account.",
+    "tags": ["bank", "payments", "subaccount", "settings"]
+  },
+  {
+    "id": "platform-fees",
+    "question": "How much does AgentEmployee charge?",
+    "answer": "There's a one-time activation fee when you launch your store (₦25,000 in Nigeria/Africa, $149 elsewhere), plus 5% of every paid order. There are no monthly subscriptions. The 5% comes off the top of each charge — Flutterwave's gateway fees and our 5% are deducted before your 95% settles.",
+    "tags": ["pricing", "fees", "billing", "commission"]
+  },
+  {
+    "id": "refunds",
+    "question": "How do refunds work?",
+    "answer": "Refunds aren't yet self-serve from the dashboard. If a customer needs a refund, reply to the order email or ask our support team to process it via Flutterwave. The platform fee on the refunded amount is returned too.",
+    "tags": ["refunds", "payments", "orders", "support"]
+  },
+  {
+    "id": "agent-not-replying",
+    "question": "Why is my agent not replying to customers?",
+    "answer": "A few possible reasons: (1) your store isn't activated yet — check the dashboard for an 'Activate your store' banner; (2) your WhatsApp number isn't connected — open the WhatsApp status panel and reconnect via Embedded Signup; (3) you have no products in stock — the agent answers questions but won't take orders without stock; (4) the Meta access token expired — try disconnecting and reconnecting from the dashboard. Open Webhook health to see recent inbound events.",
+    "tags": ["agent", "whatsapp", "troubleshooting", "not replying"]
+  },
+  {
+    "id": "agent-wrong-answer",
+    "question": "The agent is giving customers wrong information — how do I fix it?",
+    "answer": "Open Dashboard → AI personality. You can edit the tone, add custom instructions, and write FAQ Q&A pairs the agent must answer directly. You can also import all of this from a Google Doc. The agent strictly refuses to invent products it can't find in your inventory, so if it's making up products, restart the issue from your inventory data.",
+    "tags": ["agent", "ai", "personality", "prompts", "faq"]
+  },
+  {
+    "id": "ai-personality",
+    "question": "How do I change my agent's tone or greeting?",
+    "answer": "Dashboard → AI personality. You can pick a tone (friendly, professional, etc.), set a greeting message, set a default language, add custom instructions, and write FAQ Q&A pairs. If you already have a brand voice document in Google Docs, click Import from Google Doc.",
+    "tags": ["agent", "ai", "tone", "greeting", "language", "personality"]
+  },
+  {
+    "id": "invite-staff",
+    "question": "Can I invite my staff to access the dashboard?",
+    "answer": "Multi-user accounts aren't supported yet. For now, one account per business — share the login with trusted teammates if needed. We're working on per-user invites with role-based permissions.",
+    "tags": ["staff", "team", "users", "permissions", "roadmap"]
+  },
+  {
+    "id": "supported-languages",
+    "question": "What languages does the agent speak?",
+    "answer": "The agent replies in the same language the customer used — English, Pidgin, Yoruba, Hausa, Igbo, French, Spanish, and Portuguese all work. You can set a default in Dashboard → AI personality if you want one specific language always.",
+    "tags": ["languages", "agent", "ai", "multilingual"]
+  },
+  {
+    "id": "whatsapp-connect",
+    "question": "How do I connect my WhatsApp Business number?",
+    "answer": "Dashboard → look for the WhatsApp status panel → click Connect WhatsApp. This launches Meta's Embedded Signup. You'll sign in with the Facebook account that owns your Business Manager, pick or create a WhatsApp Business Account, and authorize. Your number is registered automatically. Note: Meta App Verification may be required before you can message customers at scale.",
+    "tags": ["whatsapp", "meta", "embedded signup", "onboarding", "connect"]
+  },
+  {
+    "id": "whatsapp-disconnect",
+    "question": "How do I disconnect my WhatsApp number?",
+    "answer": "Dashboard → WhatsApp status panel → Disconnect. This unsubscribes us from Meta and clears our copy of your access token. Your store automatically goes off-air until you reconnect.",
+    "tags": ["whatsapp", "disconnect", "settings"]
+  },
+  {
+    "id": "message-templates",
+    "question": "What are message templates and when do I need them?",
+    "answer": "Meta requires pre-approved 'templates' for any message you send a customer more than 24 hours after their last message (the 24-hour customer service window). Dashboard → Message templates lets you create utility (order updates), marketing, or authentication templates and submit them to Meta for approval.",
+    "tags": ["templates", "meta", "whatsapp", "24-hour window"]
+  },
+  {
+    "id": "webhook-health",
+    "question": "How can I tell if Meta is actually reaching my webhook?",
+    "answer": "Dashboard → Webhook health. It shows your webhook URL, env presence checks (verify token, signature validation, app ID), subscription state, and the last 10 events Meta sent us. There's also a Send test event button that does a signed self-ping end-to-end.",
+    "tags": ["webhook", "meta", "health", "debug", "troubleshooting"]
+  },
+  {
+    "id": "owner-takeover",
+    "question": "Can I take over a conversation manually?",
+    "answer": "Dashboard → Conversations lets you read every chat between your customers and the agent. Manual take-over (where the agent pauses and you reply directly) is on the roadmap but not yet shipped. Today, if you reply to a customer outside the agent, the agent doesn't see your reply — keep that in mind.",
+    "tags": ["conversations", "takeover", "manual", "roadmap"]
+  },
+  {
+    "id": "store-pause",
+    "question": "How do I temporarily pause my store?",
+    "answer": "The cleanest way today is to disconnect your WhatsApp number from the dashboard (the agent immediately goes silent). Re-connect when you're ready. A one-click pause toggle is on the roadmap.",
+    "tags": ["pause", "store", "off-air", "vacation", "roadmap"]
+  },
+  {
+    "id": "delete-account",
+    "question": "How do I delete my account?",
+    "answer": "Account deletion isn't yet self-serve. Email our support team and we'll wipe your account, products, conversations, orders, and payment connection. We process deletion requests within 7 days.",
+    "tags": ["account", "delete", "data", "gdpr", "privacy"]
+  },
+  {
+    "id": "reset-password",
+    "question": "I forgot my password",
+    "answer": "Go to the login page and click 'Forgot password?'. You'll get an email with a reset link that's valid for 30 minutes. The reset signs you out of all your other devices for security.",
+    "tags": ["password", "reset", "auth", "login", "forgot"]
+  },
+  {
+    "id": "verify-email",
+    "question": "I didn't receive my email verification code",
+    "answer": "Check your spam folder — Gmail sometimes flags new senders. If it's not there, request a new code from the verify page. Codes are six digits and expire in 10 minutes. If you keep not receiving codes, your email provider may be blocking us — let support know.",
+    "tags": ["email", "verification", "otp", "onboarding", "code"]
+  },
+  {
+    "id": "csv-import",
+    "question": "How do I bulk-import products from CSV?",
+    "answer": "Dashboard → Inventory → Import CSV. Download the template from the same page — required columns are 'name' and 'price'; optional ones are stock, sku, category, description, imageUrl. We preview the parsed rows and flag invalid ones before any write. Max 500 rows per upload.",
+    "tags": ["csv", "import", "bulk", "inventory", "products"]
+  },
+  {
+    "id": "google-doc-brand",
+    "question": "Can I teach the agent about my brand from a document?",
+    "answer": "Yes. After you connect Google Sheets (we re-use that OAuth), Dashboard → AI personality has an Import from Google Doc card. We extract tone, greeting, FAQ, and custom instructions from the doc, show you the suggestion, and let you edit before saving.",
+    "tags": ["brand", "google docs", "ai", "personality", "import"]
+  },
+  {
+    "id": "platform-control-number",
+    "question": "What is this WhatsApp number? Can my customers reach me here?",
+    "answer": "This is the AgentEmployee platform support number, reserved for registered business owners like you. Customers chat with your agent on your own WhatsApp Business number — they never reach this one. Use this number to manage stock by message (e.g. 'sold 3 Red Sneakers') and to ask us for help.",
+    "tags": ["control number", "support", "platform", "whatsapp"]
+  },
+  {
+    "id": "stock-by-message",
+    "question": "How do I update stock from WhatsApp?",
+    "answer": "Just text me here — for example 'sold 3 Red Sneakers', 'received 12 of SKU A45', or 'set Blue Cap to 20'. I'll show you a review list to confirm before anything is written. Set-to-zero commands are flagged extra-carefully. (This is the P6 control-stock agent.)",
+    "tags": ["stock", "control", "commands", "agent", "whatsapp"]
+  },
+  {
+    "id": "international-customers",
+    "question": "Can I sell to customers outside Nigeria?",
+    "answer": "WhatsApp itself works globally, so customers anywhere can chat with your agent. Payments today route through Flutterwave (best for African sellers and customers). Multi-currency checkout and Stripe Connect for non-African sellers are on the roadmap (Phase 2).",
+    "tags": ["international", "currency", "global", "stripe", "roadmap"]
+  },
+  {
+    "id": "shipping-logistics",
+    "question": "Do you handle shipping?",
+    "answer": "Not in the MVP — fulfilment is manual: you see the paid order with the customer's delivery address in your dashboard and arrange dispatch yourself. Logistics integration (Terminal Africa for African sellers, Easyship globally) is planned for Phase 2.",
+    "tags": ["shipping", "logistics", "delivery", "fulfilment", "roadmap"]
+  },
+  {
+    "id": "talk-to-human",
+    "question": "I want to talk to a real person",
+    "answer": "No problem — I'll pass this to our support team and they'll reach out within 24 hours. You can also email oluwapelumiojutawo@gmail.com directly anytime.",
+    "tags": ["human", "escalation", "support", "email", "operator"]
+  }
+]

@@ -1,0 +1,32 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Prisma
+prisma/migrations/dev.db*
+# Prisma 7 generated client (TS-native, regenerated on `prisma generate`).
+# Committing it isn't wrong, but it bloats diffs. Dockerfile regenerates at build.
+src/generated/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Cloud SQL Auth Proxy binary
+cloud-sql-proxy
+cloud-sql-proxy.exe
+
+localtestingcredentials.txt

@@ -1,0 +1,42 @@
+# Build artifacts and deps — installed fresh inside the image.
+node_modules
+dist
+coverage
+
+# Local env files. NEVER bake secrets into the image; Cloud Run pulls them
+# from Secret Manager at runtime (see DEPLOY.md).
+.env
+.env.*
+!.env.example
+
+# VCS + IDE
+.git
+.gitignore
+.github
+.vscode
+.idea
+
+# Logs and OS junk
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Test artifacts and docs
+test
+**/*.spec.ts
+README.md
+SECURITY.md
+
+# Local-only tooling binaries
+cloud-sql-proxy
+cloud-sql-proxy.exe
+
+# Prisma migration backups (rarely committed, but excluded just in case)
+prisma/migrations/*.bak
+
+# NOTE: keep IN the context:
+#   - prisma/schema.prisma
+#   - prisma/migrations/   (so the image can run `prisma migrate deploy`)
+#   - pnpm-lock.yaml       (frozen-lockfile installs)
+#   - .npmrc               (supply-chain settings: ignore-scripts, save-exact)

@@ -1,0 +1,576 @@
+// WhatsApp AI agent — multi-tenant schema.
+// Implements §7 of docs/backendImpl(1).md exactly. pg_trgm GIN indexes are
+// added by a raw-SQL migration (see prisma/migrations/*_pg_trgm.sql) because
+// Prisma's schema language can't express GIN indexes.
+
+// Prisma 7: provider is now "prisma-client" (was "prisma-client-js"),
+// output is required, moduleFormat="cjs" keeps NestJS in CommonJS land so we
+// don't have to ESM-migrate the entire scaffold.
+generator client {
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  moduleFormat    = "cjs"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+// Prisma 7: datasource URL lives in prisma.config.ts, not here. The
+// declaration below stays so schema.prisma still describes the provider and
+// extension list; the URL is resolved at runtime from prisma.config.ts +
+// the driver adapter in PrismaService.
+datasource db {
+  provider   = "postgresql"
+  extensions = [pg_trgm]
+}
+
+// ---------- Enums ----------
+
+enum OnboardingStatus {
+  REGISTERED
+  BRAND_SET
+  WA_VERIFIED
+  INVENTORY_CONNECTED
+  LIVE
+}
+
+enum ConversationStatus {
+  AI_HANDLING
+  ESCALATED
+  RESOLVED
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+  TOOL
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+}
+
+enum OrderStatus {
+  DRAFT
+  AWAITING_PAYMENT
+  PAID
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  FULFILLED // legacy alias for DELIVERED — kept so existing rows continue to work
+  CANCELLED
+}
+
+enum InventoryMode {
+  MANAGED
+  EXTERNAL_GOOGLE_SHEETS
+}
+
+// ---------- Owner takeover + refunds ----------
+
+enum BusinessType {
+  PRODUCTS
+  SERVICES
+  HYBRID
+}
+
+enum PauseReason {
+  HUMAN_REQUEST
+  REFUND_ESCALATION
+  OWNER_MANUAL
+}
+
+enum SenderRole {
+  CUSTOMER
+  AGENT
+  OWNER_MANUAL
+  SYSTEM
+}
+
+enum RefundStatus {
+  TRIAGING
+  AWAITING_OWNER
+  APPROVED
+  EXECUTED
+  REJECTED
+  FAILED
+}
+
+// ---------- Shipping (P13 — Phase-2 logistics) ----------
+
+enum ShipmentStatus {
+  PENDING
+  IN_TRANSIT
+  DELIVERED
+  EXCEPTION
+  CANCELLED
+}
+
+// ---------- Notifications (P10) ----------
+
+enum NotificationType {
+  ORDER_PAID
+  LOW_STOCK
+  OUT_OF_STOCK
+  SUPPORT_ESCALATION
+  HUMAN_TAKEOVER_REQUESTED
+  REFUND_ESCALATED
+  REFUND_EXECUTED
+  SHIPMENT_DELIVERED
+  RESUME_AGENT_PROMPT
+  SECURITY_ALERT
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ---------- Organization (1 business each in MVP; org model is Phase 2) ----------
+
+model Organization {
+  id         String     @id @default(cuid())
+  name       String
+  businesses Business[]
+  createdAt  DateTime   @default(now())
+}
+
+// ---------- Business (tenant) ----------
+
+model Business {
+  id             String        @id @default(cuid())
+  organizationId String?       @unique // unique now (1:1); drop @unique in Phase 2
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  ownerName             String
+  ownerEmail            String  @unique
+  ownerPhone            String  @unique // VERIFIED WhatsApp number; unique for MVP
+  ownerWhatsappVerified Boolean @default(false)
+  ownerWaVerifyCodeHash String? // transient, hashed
+  passwordHash          String
+  businessName          String
+
+  // Password reset (transient). Token is high-entropy random, stored as a
+  // SHA-256 hash so it can be looked up directly (a logged-out user only sends
+  // the raw token). Cleared on use; expiry enforced in AuthService.
+  passwordResetTokenHash String?
+  passwordResetExpiresAt DateTime?
+
+  // Bumped on every password reset to invalidate all outstanding JWTs (access +
+  // refresh). The current value is embedded in each token's `ver` claim and
+  // checked in JwtStrategy + refresh.
+  tokenVersion Int @default(0)
+
+  // AI personality
+  aiTone             String  @default("friendly")
+  aiGreeting         String?
+  defaultLanguage    String  @default("auto")
+  faq                Json?
+  customInstructions String?
+
+  // WhatsApp (tenant customer surface, encrypted)
+  whatsappPhoneNumberId String? @unique // tenant routing key
+  whatsappTokenEnc      String? // AES-256-GCM (long-lived Business Integration system user token)
+  whatsappBusinessId    String?
+  // WABA (WhatsApp Business Account) id returned by Embedded Signup. Needed
+  // for subscribe/unsubscribe via /{waba_id}/subscribed_apps and template ops.
+  whatsappWabaId        String?
+  // Display fields cached from Meta on first connect — cheap to display in
+  // the dashboard panel without a Graph call on every page load.
+  whatsappDisplayPhone  String?
+  whatsappDisplayName   String?
+  // SHA-256 of the 6-digit 2FA PIN we set at /register time. Stored so the
+  // operator can rotate the PIN if Meta ever asks for it again, never used
+  // for auth on our side.
+  whatsappMetaPinHash   String?
+  whatsappConnectedAt   DateTime?
+
+  // Inventory
+  inventoryMode         InventoryMode @default(MANAGED)
+  googleRefreshTokenEnc String? // AES-256-GCM, EXTERNAL only
+  googleSheetId         String?
+  googleSheetColumnMap  Json? // {name:"A",price:"C",stock:"D",...}
+  googleSheetLastOkAt   DateTime? // last successful healthCheck
+
+  // Flutterwave
+  flutterwaveSubaccountId String?
+  // Numeric subaccount id (FLW `data.id`) — distinct from the `RS_...` string in
+  // flutterwaveSubaccountId. Required as the {id} path param for PUT
+  // /v3/subaccounts/{id} when changing the payout account. Backfilled lazily
+  // from GET /v3/subaccounts/{subaccount_id} for subaccounts created before this
+  // column existed.
+  flutterwaveSubaccountNumericId String?
+  revenueSharePercent            Int     @default(5)
+
+  // Seller country (ISO-2). Drives setup-fee region/currency (NGN vs USD) and
+  // the subaccount `country`. Defaults to NG when unset.
+  country String? @default("NG")
+
+  // Setup-fee activation gate (P9). isLive only flips true once the one-time
+  // setup fee is paid (or SETUP_FEE_WAIVED). setupFeeTxRef is the idempotency
+  // key for the setup-fee webhook.
+  setupFeePaidAt DateTime?
+  setupFeeTxRef  String?   @unique
+
+  // Seller payout account — display only; the full number lives at Flutterwave.
+  bankName         String?
+  bankAccountLast4 String?
+
+  // Shipping (P13). Opt-in per tenant — defaults to false so existing sellers
+  // are unaffected. The agent's shipping tools refuse when this is false, and
+  // the dashboard hides the shipping nav.
+  shippingEnabled Boolean @default(false)
+
+  // Seller pickup / warehouse address — used as the ORIGIN for live shipping
+  // quotes + the address_from when arranging pickup with Terminal Africa. All
+  // nullable so existing tenants are unaffected; the shipping service requires
+  // the full set (name/phone/line1/city/state/country) before it can quote.
+  warehouseName       String?
+  warehousePhone      String?
+  warehouseEmail      String?
+  warehouseLine1      String?
+  warehouseLine2      String?
+  warehouseCity       String?
+  warehouseState      String?
+  warehouseCountry    String? @default("NG")
+  warehousePostalCode String?
+
+  // Notification preferences (P10). Per NotificationType → enabled channels.
+  // Defaults are conservative (EMAIL on for everything; WHATSAPP on for the
+  // urgent paths). UI is on the Settings page.
+  notificationPrefs Json @default("{\"ORDER_PAID\":[\"EMAIL\",\"WHATSAPP\"],\"LOW_STOCK\":[\"EMAIL\"],\"OUT_OF_STOCK\":[\"EMAIL\",\"WHATSAPP\"],\"SUPPORT_ESCALATION\":[\"EMAIL\"],\"HUMAN_TAKEOVER_REQUESTED\":[\"EMAIL\",\"WHATSAPP\"],\"REFUND_ESCALATED\":[\"EMAIL\",\"WHATSAPP\"],\"SHIPMENT_DELIVERED\":[\"EMAIL\"],\"RESUME_AGENT_PROMPT\":[\"WHATSAPP\"],\"REFUND_EXECUTED\":[\"WHATSAPP\"]}")
+
+  // Receipts (P-receipts). VAT toggle off by default; only registered businesses
+  // need it. Address + footer note feed the PDF receipt template.
+  vatRegistered     Boolean @default(false)
+  vatNumber         String?
+  businessAddress   String?
+  receiptFooterNote String?
+
+  // Refund policy defaults. PRODUCTS = items refundable by default;
+  // SERVICES = non-refundable by default; HYBRID = decide per product. Per-item
+  // override lives on Product.refundable.
+  businessType BusinessType @default(PRODUCTS)
+  refundPolicy String? // optional free-text seller policy blurb the agent quotes.
+
+  onboardingStatus OnboardingStatus @default(REGISTERED)
+  isLive           Boolean          @default(false) // gated by §5.10
+
+  products       Product[]
+  conversations  Conversation[]
+  orders         Order[]
+  shipments      Shipment[]
+  notifications  Notification[]
+  refundRequests RefundRequest[]
+  controlSession PlatformControlSession?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+}
+
+// ---------- Product (one row per sellable SKU) ----------
+
+model Product {
+  id          String   @id @default(cuid())
+  businessId  String
+  business    Business @relation(fields: [businessId], references: [id])
+  name        String
+  description String?
+  category    String?
+  sku         String?
+  price       Decimal  @db.Decimal(12, 2)
+  stockCount  Int      @default(0)
+  imageUrl    String?
+  // Per-unit shipping weight in kilograms. Drives live shipping quotes —
+  // parcel weight = Σ(weightKg × qty). Sensible default so sellers who never
+  // set it still get a quote (Terminal rejects zero-weight parcels).
+  weightKg    Float    @default(0.5)
+  isActive    Boolean  @default(true) // soft-delete
+  // Per-product refundable override. Default true — sellers selling SERVICES
+  // can flip the whole business via Business.businessType=SERVICES; mixed
+  // sellers (HYBRID) flip individual items here.
+  refundable  Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([businessId])
+  @@index([businessId, isActive])
+  // §5.8: pg_trgm trigram GIN indexes for fuzzy product search. Declared in
+  // the schema (not raw SQL) so Prisma's drift detection doesn't drop them.
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_name_trgm")
+  @@index([category(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_category_trgm")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_description_trgm")
+}
+
+// ---------- Conversation ----------
+
+model Conversation {
+  id                    String             @id @default(cuid())
+  businessId            String
+  business              Business           @relation(fields: [businessId], references: [id])
+  customerPhone         String
+  customerName          String?
+  status                ConversationStatus @default(AI_HANDLING)
+  escalatedAt           DateTime?
+  escalationReason      String?
+  lastOwnerPromptAt     DateTime?
+  lastHoldingMsgAt      DateTime?
+  lastCustomerMessageAt DateTime?
+
+  // Owner-takeover pause state. When `agentPaused` is true the agent is
+  // queued-only (Messages still land with senderRole=CUSTOMER + agentRespondedAt=null);
+  // the owner replies manually via the dashboard or asks the platform to resume.
+  agentPaused        Boolean      @default(false)
+  pausedReason       PauseReason?
+  pausedAt           DateTime?
+  pausedSummary      String?
+  resumeRequestedAt  DateTime?
+  resumeRequestCount Int          @default(0)
+  resumeSnoozedUntil DateTime?
+
+  messages       Message[]
+  orders         Order[]
+  refundRequests RefundRequest[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([businessId, customerPhone])
+  @@index([businessId, status])
+}
+
+// ---------- Message ----------
+
+model Message {
+  id                String       @id @default(cuid())
+  conversationId    String
+  conversation      Conversation @relation(fields: [conversationId], references: [id])
+  role              MessageRole
+  // Finer-grained source than the legacy `role` field. CUSTOMER/AGENT/OWNER_MANUAL/SYSTEM.
+  // Defaulted to CUSTOMER so historical rows keep their semantics (USER == CUSTOMER).
+  senderRole        SenderRole   @default(CUSTOMER)
+  // When this row is a CUSTOMER message NOT yet responded to by the agent
+  // (e.g. queued while the conversation is paused for owner takeover) this is
+  // null. Set to the response time once the agent replies.
+  agentRespondedAt  DateTime?
+  content           String
+  // Image/file URLs (Cloudinary) attached to this message. Used for refund
+  // proof photos when a customer sends an image while the agent is in a refund
+  // triage flow.
+  attachments       Json         @default("[]")
+  whatsappMessageId String?      @unique // idempotency
+  messageType       String       @default("text") // text|image|audio|location|interactive
+  createdAt         DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+// ---------- Order / OrderItem / Payment ----------
+
+model Order {
+  id              String        @id @default(cuid())
+  businessId      String
+  business        Business      @relation(fields: [businessId], references: [id])
+  conversationId  String
+  conversation    Conversation  @relation(fields: [conversationId], references: [id])
+  customerPhone   String
+  customerName    String?
+  // Optional — customer can opt into receipt emails / refund updates.
+  customerEmail   String?
+  deliveryAddress String?
+  totalAmount     Decimal       @db.Decimal(12, 2)
+  // Shipping fee folded into totalAmount at checkout (when the agent quoted a
+  // rate before payment). Stored separately so order views + receipts can show
+  // a "Shipping" line and the subtotal still reconciles. Nullable = no shipping
+  // was quoted for this order. shippingLabel is the carrier/service name shown.
+  shippingAmount  Decimal?      @db.Decimal(12, 2)
+  shippingLabel   String?
+  paymentStatus   PaymentStatus @default(PENDING)
+  orderStatus     OrderStatus   @default(DRAFT)
+
+  // Public, no-auth deep-link token for the customer's track-order page.
+  // High-entropy 32 random bytes (hex); compared via timingSafeEqual on read.
+  publicTrackToken String? @unique
+
+  items          OrderItem[]
+  payment        Payment?
+  shipments      Shipment[]
+  refundRequests RefundRequest[]
+  statusHistory  OrderStatusHistory[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([businessId, paymentStatus])
+}
+
+// ---------- OrderStatusHistory (append-only state-change log per order) ----------
+//
+// Written on every transition (controller-driven from owner actions + the
+// initial PAID transition from the payment webhook). Powers the public +
+// dashboard timeline. `notes` and `changedBy` are owner-only; the public view
+// sanitizes both out.
+model OrderStatusHistory {
+  id        String      @id @default(cuid())
+  orderId   String
+  order     Order       @relation(fields: [orderId], references: [id])
+  status    OrderStatus
+  notes     String?
+  changedBy String?
+  changedAt DateTime    @default(now())
+
+  @@index([orderId, changedAt])
+}
+
+model OrderItem {
+  id          String  @id @default(cuid())
+  orderId     String
+  order       Order   @relation(fields: [orderId], references: [id])
+  productId   String
+  productName String // snapshot at order time
+  unitPrice   Decimal @db.Decimal(12, 2) // snapshot at order time
+  quantity    Int
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  orderId     String        @unique
+  order       Order         @relation(fields: [orderId], references: [id])
+  businessId  String
+  provider    String        @default("flutterwave")
+  txRef       String        @unique // idempotency
+  // Numeric Flutterwave transaction id (`data.id` in the verify response).
+  // Required by POST /transactions/{id}/refund — persisted on the PAID
+  // transition so refunds always have a real gateway id (no `txRef` fallback).
+  flwTransactionId String?   @unique
+  amount      Decimal       @db.Decimal(12, 2)
+  platformFee Decimal       @db.Decimal(12, 2)
+  status      PaymentStatus @default(PENDING)
+  checkoutUrl String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+// ---------- Control-surface per-owner session ----------
+
+model PlatformControlSession {
+  id            String   @id @default(cuid())
+  businessId    String   @unique
+  business      Business @relation(fields: [businessId], references: [id])
+  state         String   @default("IDLE") // IDLE|PARSED|AWAITING_REVIEW|EDITING
+  pendingReview Json? // proposed mutations awaiting confirm
+  updatedAt     DateTime @updatedAt
+}
+
+// ---------- Shipment (P13 — Phase-2 logistics) ----------
+//
+// One row per booked label. Provider-agnostic — `providerId` is "terminal" |
+// "easyship" | "mock". `providerShipmentId` is whatever the provider returns
+// (TShip "SH-…", Easyship "esh-…"); `trackingNumber` is the carrier's number
+// the customer sees on a courier's site. `originSnapshot` /
+// `destinationSnapshot` / `itemsSnapshot` capture the shipment payload at
+// booking time so later edits to Product never rewrite shipping history.
+// `trackingEvents` is the append-only log of TrackingUpdate JSON the webhook
+// dedupes against (last N events).
+model Shipment {
+  id                  String         @id @default(cuid())
+  businessId          String
+  business            Business       @relation(fields: [businessId], references: [id])
+  orderId             String?
+  order               Order?         @relation(fields: [orderId], references: [id])
+  providerId          String // 'terminal' | 'easyship' | 'mock'
+  providerShipmentId  String
+  trackingNumber      String
+  labelUrl            String
+  status              ShipmentStatus @default(PENDING)
+  amount              Decimal        @db.Decimal(12, 2)
+  currency            String
+  estimatedDeliveryAt DateTime?
+  originSnapshot      Json
+  destinationSnapshot Json
+  itemsSnapshot       Json
+  trackingEvents      Json           @default("[]")
+  lastTrackedAt       DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  @@index([businessId, createdAt])
+  @@index([providerId, providerShipmentId])
+}
+
+// ---------- Notification (P10 — owner alerts across EMAIL + WHATSAPP) ----------
+
+model Notification {
+  id                String              @id @default(cuid())
+  businessId        String
+  business          Business            @relation(fields: [businessId], references: [id])
+  type              NotificationType
+  channel           NotificationChannel
+  status            NotificationStatus  @default(PENDING)
+  subject           String?
+  body              String
+  payload           Json
+  recipientHint     String?
+  providerMessageId String?
+  error             String?
+  sentAt            DateTime?
+  createdAt         DateTime            @default(now())
+
+  @@index([businessId, type, createdAt])
+}
+
+// ---------- Refund requests (AI-triaged, owner-approved) ----------
+//
+// One row per customer refund attempt. `agentProposal` and `ownerDecision` are
+// schemaless JSON so we can iterate the triage/decision shape without DB churn.
+// `flutterwaveRefundId` is set after the platform actually fires the refund.
+model RefundRequest {
+  id                  String        @id @default(cuid())
+  businessId          String
+  business            Business      @relation(fields: [businessId], references: [id])
+  orderId             String
+  order               Order         @relation(fields: [orderId], references: [id])
+  conversationId      String?
+  conversation        Conversation? @relation(fields: [conversationId], references: [id])
+  status              RefundStatus  @default(TRIAGING)
+  customerReason      String
+  proofImageUrls      Json          @default("[]")
+  agentProposal       Json
+  ownerDecision       Json?
+  ownerDecidedAt      DateTime?
+  ownerDecidedBy      String?
+  flutterwaveRefundId String?
+  executedAt          DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  @@index([businessId, status, createdAt])
+}
+
+// ---------- Usage metering (token spend per business) ----------
+//
+// One row per LLM call. Captures input/output tokens, model, caller context,
+// and estimated cost. Aggregated monthly for billing. The metering service
+// writes here after every ChatBedrockConverse invocation.
+model UsageLog {
+  id          String   @id @default(cuid())
+  businessId  String
+  model       String   // e.g. "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+  caller      String   // agent|stock-agent|support-agent|classifier|resume-parse|brand-extract
+  inputTokens  Int
+  outputTokens Int
+  totalTokens  Int
+  // Estimated cost in USD micros (1 micro = $0.000001). Allows integer math
+  // with no float drift. Divide by 1_000_000 for dollars.
+  estimatedCostMicros Int @default(0)
+  metadata    Json?    // optional: conversationId, tool calls count, etc.
+  createdAt   DateTime @default(now())
+
+  @@index([businessId, createdAt])
+  @@index([businessId, model, createdAt])
+}
