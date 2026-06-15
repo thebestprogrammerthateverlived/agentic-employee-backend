@@ -18,7 +18,8 @@
 
 # ---------- deps: install with scripts disabled ----------
 FROM node:22.12-alpine AS deps
-RUN corepack enable
+# Upgrade corepack to fix pnpm registry key rotation issue, then enable + pin.
+RUN npm install -g corepack@latest && corepack enable && corepack prepare pnpm@10.14.0 --activate
 WORKDIR /app
 # Copy only manifests first so install layers cache when src changes.
 COPY package.json pnpm-lock.yaml .npmrc ./
@@ -27,7 +28,7 @@ RUN pnpm install --frozen-lockfile
 
 # ---------- build: prisma generate + nest build ----------
 FROM node:22.12-alpine AS build
-RUN corepack enable
+RUN npm install -g corepack@latest && corepack enable && corepack prepare pnpm@10.14.0 --activate
 WORKDIR /app
 ENV NODE_ENV=development
 COPY --from=deps /app/node_modules ./node_modules
@@ -43,7 +44,7 @@ RUN pnpm build
 
 # ---------- prod-deps: production-only install for runtime ----------
 FROM node:22.12-alpine AS prod-deps
-RUN corepack enable
+RUN npm install -g corepack@latest && corepack enable && corepack prepare pnpm@10.14.0 --activate
 WORKDIR /app
 COPY package.json pnpm-lock.yaml .npmrc ./
 RUN pnpm install --frozen-lockfile --prod
