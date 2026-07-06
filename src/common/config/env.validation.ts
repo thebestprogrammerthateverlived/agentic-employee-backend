@@ -129,6 +129,7 @@ class EnvironmentVariables {
   @IsInt() @Min(0) SETUP_FEE_NGN!: number;
   @IsInt() @Min(0) SETUP_FEE_USD!: number;
   @IsBoolean() SETUP_FEE_WAIVED!: boolean;
+  @IsInt() @Min(0) SETUP_FEE_FREE_QUOTA!: number;
   @IsOptional() @IsString() PAYMENT_REDIRECT_URL?: string;
 
   // ---- Cloudinary (server-side signed upload for inbound WhatsApp media).
@@ -200,6 +201,10 @@ export function validateEnv(
     SETUP_FEE_NGN: config.SETUP_FEE_NGN ? Number(config.SETUP_FEE_NGN) : 25000,
     SETUP_FEE_USD: config.SETUP_FEE_USD ? Number(config.SETUP_FEE_USD) : 149,
     SETUP_FEE_WAIVED: parseBoolean(config.SETUP_FEE_WAIVED, false),
+    SETUP_FEE_FREE_QUOTA:
+      config.SETUP_FEE_FREE_QUOTA !== undefined
+        ? Number(config.SETUP_FEE_FREE_QUOTA)
+        : 10,
     SHIPPING_DEFAULT_ENABLED: parseBoolean(config.SHIPPING_DEFAULT_ENABLED, false),
     TERMINAL_AFRICA_SANDBOX: parseBoolean(config.TERMINAL_AFRICA_SANDBOX, false),
     SHIPPING_MARKUP_PERCENT: config.SHIPPING_MARKUP_PERCENT

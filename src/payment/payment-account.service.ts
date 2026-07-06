@@ -40,8 +40,8 @@ export class PaymentAccountService {
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
   ) {}
 
-  private setupFeeFor(country?: string | null): SetupFee {
-    const waived = this.config.get('SETUP_FEE_WAIVED', { infer: true });
+  private async setupFeeFor(country?: string | null): Promise<SetupFee> {
+    const waived = await this.isSetupFeeWaived();
     const isNgn = country ? AFRICA_NGN_REGION.has(country.toUpperCase()) : true;
     return isNgn
       ? {
@@ -54,6 +54,24 @@ export class PaymentAccountService {
           currency: 'USD',
           waived,
         };
+  }
+
+  /**
+   * Launch-promo gate for the setup fee. It's waived when SETUP_FEE_WAIVED=true
+   * (global override), OR while the number of already-activated businesses is
+   * still under SETUP_FEE_FREE_QUOTA (default 10). Once the quota is reached the
+   * ₦25k wall returns automatically for every new signup — no redeploy needed.
+   * "Activated" = `setupFeePaidAt` is set, which `activate()` stamps for BOTH
+   * waived and paid activations, so each onboarded business counts exactly once.
+   */
+  private async isSetupFeeWaived(): Promise<boolean> {
+    if (this.config.get('SETUP_FEE_WAIVED', { infer: true })) return true;
+    const quota = this.config.get('SETUP_FEE_FREE_QUOTA', { infer: true }) ?? 0;
+    if (quota <= 0) return false;
+    const activatedCount = await this.prisma.business.count({
+      where: { setupFeePaidAt: { not: null } },
+    });
+    return activatedCount < quota;
   }
 
   async getStatus(businessId: string) {
@@ -77,7 +95,7 @@ export class PaymentAccountService {
       country: biz.country ?? 'NG',
       isLive: biz.isLive,
       setupFeePaid: !!biz.setupFeePaidAt,
-      setupFee: this.setupFeeFor(biz.country),
+      setupFee: await this.setupFeeFor(biz.country),
     };
   }
 
@@ -259,7 +277,7 @@ export class PaymentAccountService {
       return { activated: true as const };
     }
 
-    const fee = this.setupFeeFor(biz.country);
+    const fee = await this.setupFeeFor(biz.country);
     if (fee.waived) {
       await this.activate(businessId);
       this.logger.log(`Setup fee waived → activated business ${businessId}`);

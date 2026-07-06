@@ -95,6 +95,10 @@ export interface EnvConfig {
   SETUP_FEE_NGN: number;
   SETUP_FEE_USD: number;
   SETUP_FEE_WAIVED: boolean; // launch promo: skip the paywall, auto-activate
+  // Launch promo: waive the setup fee until this many businesses are activated,
+  // then the fee automatically returns for every new signup. 0 disables the
+  // quota (fall back to SETUP_FEE_WAIVED only).
+  SETUP_FEE_FREE_QUOTA: number;
   // Where Flutterwave redirects the customer after checkout (frontend route).
   PAYMENT_REDIRECT_URL?: string;
 
