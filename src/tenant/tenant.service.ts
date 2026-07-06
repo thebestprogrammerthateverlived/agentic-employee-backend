@@ -39,6 +39,8 @@ export class TenantService {
         vatNumber: true,
         businessAddress: true,
         receiptFooterNote: true,
+        outsideWindowTemplatesEnabled: true,
+        eventTemplates: true,
         createdAt: true,
         updatedAt: true,
       },
@@ -132,6 +134,8 @@ export class TenantService {
         vatNumber: true,
         businessAddress: true,
         receiptFooterNote: true,
+        outsideWindowTemplatesEnabled: true,
+        eventTemplates: true,
         updatedAt: true,
       },
     });

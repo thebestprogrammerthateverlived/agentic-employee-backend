@@ -5,7 +5,9 @@ import { AuthModule } from '../auth/auth.module';
 import { ConversationsModule } from '../conversations/conversations.module';
 import { QueueModule } from '../queue';
 import { ControlRouterService } from './control-router.service';
+import { ConversationWindowService } from './conversation-window.service';
 import { EmbeddedSignupController } from './embedded-signup.controller';
+import { OutboundNotificationService } from './outbound-notification.service';
 import { MetaGraphService } from './meta-graph.service';
 import { TemplatesController } from './templates/templates.controller';
 import { TemplatesService } from './templates/templates.service';
@@ -50,6 +52,8 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     WebhookEventsService,
     TemplatesService,
     WebhookHealthService,
+    ConversationWindowService,
+    OutboundNotificationService,
   ],
   // Other modules can reuse the Meta wrapper / templates service / events
   // recorder without re-importing the controllers.
@@ -61,6 +65,8 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     WhatsappStatusService,
     WebhookEventsService,
     TemplatesService,
+    ConversationWindowService,
+    OutboundNotificationService,
   ],
 })
 export class WhatsappModule {}

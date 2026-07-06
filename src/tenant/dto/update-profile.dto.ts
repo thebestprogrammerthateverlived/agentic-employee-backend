@@ -106,6 +106,46 @@ class NotificationPrefsConstraint implements ValidatorConstraintInterface {
   }
 }
 
+/** Events whose customer message may fall outside the 24h window. Keep in sync
+ *  with `TransactionalEvent` in outbound-notification.service.ts + the UI. */
+const OUTSIDE_WINDOW_EVENTS = new Set([
+  'ORDER_PAID',
+  'SHIPMENT_DELIVERED',
+  'REFUND_EXECUTED',
+]);
+
+@ValidatorConstraint({ name: 'EventTemplatesRecord', async: false })
+class EventTemplatesConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (value === undefined || value === null) return true;
+    if (typeof value !== 'object' || Array.isArray(value)) return false;
+
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (!OUTSIDE_WINDOW_EVENTS.has(k)) return false;
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+      const m = v as Record<string, unknown>;
+      if (
+        typeof m.templateName !== 'string' ||
+        m.templateName.trim().length === 0 ||
+        m.templateName.length > 512
+      ) {
+        return false;
+      }
+      if (
+        m.language !== undefined &&
+        (typeof m.language !== 'string' || m.language.length > 10)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  defaultMessage(): string {
+    return 'eventTemplates must be { (ORDER_PAID|SHIPMENT_DELIVERED|REFUND_EXECUTED): { templateName: string, language?: string } }';
+  }
+}
+
 export class UpdateProfileDto {
   @IsOptional()
   @IsString()
@@ -177,4 +217,19 @@ export class UpdateProfileDto {
   @IsString()
   @MaxLength(280)
   receiptFooterNote?: string;
+
+  // ---- Outside-24h-window template sending (owner-gated, OFF by default) ----
+  @IsOptional()
+  @IsBoolean()
+  outsideWindowTemplatesEnabled?: boolean;
+
+  /**
+   * Maps a transactional event to one of the owner's approved templates, used
+   * only when the customer-service window has closed. Shape:
+   *   { ORDER_PAID: { templateName, language }, ... }
+   */
+  @IsOptional()
+  @IsObject()
+  @Validate(EventTemplatesConstraint)
+  eventTemplates?: Record<string, { templateName: string; language?: string }>;
 }

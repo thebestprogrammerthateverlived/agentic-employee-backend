@@ -242,7 +242,17 @@ export class MetaGraphService {
     });
     const url = `${this.baseUrl()}/oauth/access_token?${params.toString()}`;
 
-    const res = await fetch(url, { method: 'GET' });
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'GET' });
+    } catch (err) {
+      this.logger.error(
+        `Meta oauth/access_token network error: ${(err as Error).message}`,
+      );
+      throw new ServiceUnavailableException(
+        "Couldn't reach WhatsApp (Meta) — please check your internet connection and try again.",
+      );
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       this.logger.error(`Meta oauth/access_token ${res.status}: ${text}`);
@@ -357,7 +367,20 @@ export class MetaGraphService {
       ...((init.headers as Record<string, string>) ?? {}),
     };
 
-    const res = await fetch(url, { ...init, headers });
+    let res: Response;
+    try {
+      res = await fetch(url, { ...init, headers });
+    } catch (err) {
+      // Transport-level failure (DNS / timeout / dropped connection — e.g. an
+      // unstable network). `fetch` throws a generic TypeError("fetch failed");
+      // translate it into something the dashboard can show.
+      this.logger.error(
+        `Meta Graph ${init.method} ${url} network error: ${(err as Error).message}`,
+      );
+      throw new ServiceUnavailableException(
+        "Couldn't reach WhatsApp (Meta) — please check your internet connection and try again.",
+      );
+    }
 
     if (!res.ok) {
       const errorBody = await res.text().catch(() => '');
@@ -380,9 +403,24 @@ export class MetaGraphService {
   private parseMetaError(body: string): string | null {
     try {
       const parsed = JSON.parse(body) as {
-        error?: { message?: string; type?: string; code?: number };
+        error?: {
+          message?: string;
+          type?: string;
+          code?: number;
+          // Meta's human-readable, end-user-facing fields — far clearer than
+          // the generic `message` (e.g. "Invalid parameter"). Prefer them.
+          error_user_title?: string;
+          error_user_msg?: string;
+        };
       };
-      if (parsed.error?.message) return parsed.error.message;
+      const e = parsed.error;
+      if (!e) return null;
+      if (e.error_user_msg) {
+        return e.error_user_title
+          ? `${e.error_user_title}: ${e.error_user_msg}`
+          : e.error_user_msg;
+      }
+      if (e.message) return e.message;
     } catch {
       // not JSON; fall through
     }

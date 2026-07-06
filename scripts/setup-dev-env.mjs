@@ -39,11 +39,6 @@ const defaults = {
   ENCRYPTION_KEY: b64(32), // exactly 32 bytes after base64 decode
   META_API_VERSION: 'v25.0',
   PLATFORM_REVENUE_SHARE_PERCENT: '5',
-  EMAIL_SMTP_HOST: 'smtp.gmail.com',
-  EMAIL_SMTP_PORT: '465',
-  EMAIL_SMTP_SECURE: 'true',
-  ANTHROPIC_MODEL: 'claude-opus-4-7',
-  ANTHROPIC_FAST_MODEL: 'claude-haiku-4-5-20251001',
 };
 
 const example = readFileSync(examplePath, 'utf8');
@@ -59,5 +54,5 @@ const filled = lines.map((line) => {
 
 writeFileSync(envPath, filled.join('\n'), { mode: 0o600 });
 console.log('✓ .env written with local-Docker defaults and freshly-generated secrets.');
-console.log('  Next: edit .env to fill Email/Meta/Anthropic/Flutterwave/Google keys when you reach those phases.');
+console.log('  Next: edit .env to fill Email (RESEND_API_KEY + EMAIL_FROM)/Meta/Bedrock/Flutterwave/Google keys when you reach those phases.');
 console.log('  DO NOT commit .env (already in .gitignore).');

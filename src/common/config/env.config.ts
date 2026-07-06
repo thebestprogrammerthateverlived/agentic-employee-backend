@@ -51,13 +51,20 @@ export interface EnvConfig {
   COOKIE_SECURE: boolean;
   COOKIE_DOMAIN?: string;
 
-  // Email delivery (Gmail SMTP for current onboarding OTPs).
-  EMAIL_SMTP_HOST: string;
-  EMAIL_SMTP_PORT: number;
-  EMAIL_SMTP_SECURE: boolean;
+  // Email delivery via the Resend HTTP API (onboarding OTP, password reset,
+  // owner stock alerts, receipts). RESEND_API_KEY authenticates; EMAIL_FROM is
+  // the sender on your Resend-verified domain (e.g. "YourBiz <noreply@yourbiz.com>").
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+
+  // Legacy Gmail SMTP vars — no longer used (migrated to Resend over HTTPS
+  // because SMTP egress is blocked on Cloud Run and many networks). Kept
+  // optional so existing .env files don't fail boot.
+  EMAIL_SMTP_HOST?: string;
+  EMAIL_SMTP_PORT?: number;
+  EMAIL_SMTP_SECURE?: boolean;
   EMAIL_SMTP_USER?: string;
   EMAIL_SMTP_PASS?: string;
-  EMAIL_FROM?: string;
 
   // AWS Bedrock (agent LLM — Claude via Converse API, bearer-token auth)
   AWS_REGION?: string;

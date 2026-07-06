@@ -12,7 +12,7 @@ import { PrismaService } from '../../common/services/prisma.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { NotificationType } from '../../notifications/dto/notification-type.enum';
 import { BULLMQ_CONNECTION } from '../../queue/constants';
-import { WhatsappSenderService } from '../../whatsapp/whatsapp-sender.service';
+import { OutboundNotificationService } from '../../whatsapp/outbound-notification.service';
 import {
   SHIPMENT_DELIVERED_QUEUE_NAME,
   ShipmentDeliveredPayload,
@@ -35,8 +35,9 @@ export class ShipmentDeliveredWorker implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(BULLMQ_CONNECTION) private readonly connection: Redis,
     private readonly prisma: PrismaService,
-    private readonly sender: WhatsappSenderService,
     private readonly notifications: NotificationsService,
+    // Window-aware customer send (free-form inside 24h, owner template outside).
+    private readonly outboundNotifications: OutboundNotificationService,
   ) {}
 
   onModuleInit(): void {
@@ -89,19 +90,22 @@ export class ShipmentDeliveredWorker implements OnModuleInit, OnModuleDestroy {
 
     if (customerPhone) {
       try {
-        const ctx = await this.sender.getTenantContext(shipment.businessId);
-        await this.sender.sendMessageRateLimited(
-          ctx.phoneNumberId,
+        const orderShort = shipment.order
+          ? shipment.order.id.slice(-6).toUpperCase()
+          : '';
+        // Delivery often lands days after the customer's last message — outside
+        // the 24h window. Window-aware send: free-form inside, the owner's
+        // approved SHIPMENT_DELIVERED template ({{1}} order #) outside.
+        await this.outboundNotifications.sendCustomerTransactional({
+          businessId: shipment.businessId,
           customerPhone,
-          {
-            type: 'text',
-            body:
-              `Your order has been delivered. ` +
-              `Tracking: ${shipment.trackingNumber}. ` +
-              `Thank you for shopping with ${shipment.business.businessName}.`,
-          },
-          { ctx, businessId: shipment.businessId },
-        );
+          event: 'SHIPMENT_DELIVERED',
+          freeFormText:
+            `Your order has been delivered. ` +
+            `Tracking: ${shipment.trackingNumber}. ` +
+            `Thank you for shopping with ${shipment.business.businessName}.`,
+          templateParams: orderShort ? [orderShort] : undefined,
+        });
       } catch (err) {
         this.logger.error(
           `Customer WA notify failed for shipment ${shipment.id}: ${(err as Error).message}`,

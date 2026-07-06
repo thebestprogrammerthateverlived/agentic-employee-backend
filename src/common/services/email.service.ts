@@ -1,7 +1,6 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import nodemailer, { type Transporter } from 'nodemailer';
-import type SMTPTransport from 'nodemailer/lib/smtp-transport';
+import { Resend } from 'resend';
 
 import { EnvConfig } from '../config/env.config';
 
@@ -12,51 +11,72 @@ interface MailMessage {
   html?: string;
 }
 
+/**
+ * Email delivery over the Resend HTTP API (https://resend.com).
+ *
+ * We moved off SMTP (Gmail) because SMTP egress (ports 25/465/587) is blocked
+ * on most networks and on Cloud Run, which produced `connect ETIMEDOUT ...:587`.
+ * Resend sends over HTTPS (443), so it works locally and in production without
+ * any port-blocking issues.
+ *
+ * Sending to real recipients requires a verified domain in Resend and an
+ * `EMAIL_FROM` on that domain (e.g. "YourBiz <noreply@yourbiz.com>").
+ */
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
-  private transporter?: Transporter<SMTPTransport.SentMessageInfo>;
+  private client?: Resend;
 
   constructor(private readonly config: ConfigService<EnvConfig, true>) {}
 
   async sendMail(message: MailMessage): Promise<void> {
-    const info = await this.getTransporter().sendMail({
+    const { data, error } = await this.getClient().emails.send({
       from: this.getFromAddress(),
-      ...message,
+      to: message.to,
+      subject: message.subject,
+      text: message.text,
+      ...(message.html ? { html: message.html } : {}),
     });
 
-    this.logger.log(`Email sent to ${message.to}; messageId=${info.messageId}`);
-  }
-
-  private getTransporter(): Transporter<SMTPTransport.SentMessageInfo> {
-    if (this.transporter) {
-      return this.transporter;
-    }
-
-    const user = this.config.get('EMAIL_SMTP_USER', { infer: true });
-    const pass = this.config.get('EMAIL_SMTP_PASS', { infer: true });
-
-    if (!user || !pass) {
+    // Resend reports failures in the response body (it does not throw on
+    // 4xx/5xx). Surface them so callers/queues retry instead of silently
+    // believing the mail was sent.
+    if (error) {
+      this.logger.error(
+        `Resend send to ${message.to} failed: ${error.name} — ${error.message}`,
+      );
       throw new ServiceUnavailableException(
-        'Email delivery is not configured. Set EMAIL_SMTP_USER and EMAIL_SMTP_PASS.',
+        `Email delivery failed: ${error.message}`,
       );
     }
 
-    this.transporter = nodemailer.createTransport({
-      host: this.config.get('EMAIL_SMTP_HOST', { infer: true }),
-      port: this.config.get('EMAIL_SMTP_PORT', { infer: true }),
-      secure: this.config.get('EMAIL_SMTP_SECURE', { infer: true }),
-      auth: { user, pass },
-    });
+    this.logger.log(`Email sent to ${message.to}; id=${data?.id}`);
+  }
 
-    return this.transporter;
+  private getClient(): Resend {
+    if (this.client) {
+      return this.client;
+    }
+
+    const apiKey = this.config.get('RESEND_API_KEY', { infer: true });
+    if (!apiKey) {
+      throw new ServiceUnavailableException(
+        'Email delivery is not configured. Set RESEND_API_KEY (https://resend.com/api-keys).',
+      );
+    }
+
+    this.client = new Resend(apiKey);
+    return this.client;
   }
 
   private getFromAddress(): string {
-    return (
-      this.config.get('EMAIL_FROM', { infer: true }) ??
-      this.config.get('EMAIL_SMTP_USER', { infer: true }) ??
-      'AgentEmployee'
-    );
+    const from = this.config.get('EMAIL_FROM', { infer: true });
+    if (!from) {
+      throw new ServiceUnavailableException(
+        'EMAIL_FROM is not set. Resend requires a sender on your verified ' +
+          'domain, e.g. "YourBiz <noreply@yourbiz.com>".',
+      );
+    }
+    return from;
   }
 }

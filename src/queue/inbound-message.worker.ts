@@ -6,6 +6,7 @@ import Redis from 'ioredis';
 import { RedisService } from '../common/services/redis.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { ControlRouterService } from '../whatsapp/control-router.service';
+import { ConversationWindowService } from '../whatsapp/conversation-window.service';
 import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
 import { AgentOrchestratorService } from '../agent/agent-orchestrator.service';
 import { BULLMQ_CONNECTION, INBOUND_QUEUE_NAME } from './constants';
@@ -43,6 +44,8 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
     private readonly agentOrchestrator: AgentOrchestratorService,
     // Same-module provider — used to drain the debounce buffer (improvement #5).
     private readonly inboundQueue: InboundMessageQueue,
+    // Marks the 24h customer-service window open on every inbound (WhatsappModule).
+    private readonly window: ConversationWindowService,
   ) {}
 
   onModuleInit(): void {
@@ -105,6 +108,11 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Tenant message missing required fields: ${data.messageId}`);
       return;
     }
+
+    // A customer just messaged → (re)open the 24h customer-service window. This
+    // is what lets outside-window transactional sends know to fall back to a
+    // template (see OutboundNotificationService). Any inbound type counts.
+    await this.window.markOpen(businessId, customerPhone);
 
     // Unsupported message types get a graceful fallback
     if (messageType !== 'text' && messageType !== 'interactive' && messageType !== 'button') {

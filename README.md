@@ -1,6 +1,6 @@
 # WhatsApp AI Agent — Backend
 
-Multi-tenant WhatsApp AI agent platform. NestJS + Fastify + **Prisma 7 (Rust-free)** + LangGraph + BullMQ + Postgres + Redis. Deploys on Cloud Run with Cloud SQL.
+Multi-tenant WhatsApp AI agent platform. NestJS + Fastify + **Prisma 7 (Rust-free)** + LangGraph + BullMQ + Postgres + Redis. Deploys on **Railway** (service + managed Postgres + Redis).
 
 See `../docs/backendImpl(1).md` for the full build plan (phases P0–P12) and
 `../docs/system-design-diagrams.md` for the architecture diagrams.
@@ -18,7 +18,7 @@ See `../docs/backendImpl(1).md` for the full build plan (phases P0–P12) and
 
 ## Quick start (local dev, ~5 minutes)
 
-Develop locally against Postgres + Redis in Docker, deploy to Cloud SQL + Upstash/Memorystore. Same code, just different connection strings in `.env`.
+Develop locally against Postgres + Redis in Docker, deploy to **Railway-managed Postgres + Redis**. Same code, just different connection strings in `.env`.
 
 ### 1. Prerequisites
 
@@ -58,9 +58,9 @@ curl http://localhost:3000/health
 # → {"status":"ok","ts":"..."}
 ```
 
-## Switching to Cloud SQL / Upstash / Memorystore
+## Production deployment
 
-Production = same `pnpm start` command, different `DATABASE_URL` and `REDIS_URL`. See "Cloud SQL setup" and "Choosing Redis" below.
+Production = same `pnpm start` command, different `DATABASE_URL` and `REDIS_URL`. The backend deploys to **Railway** (built from `backend/Dockerfile`) with Railway-managed Postgres + Redis in the same project. Full checklist — provisioning, variables, migrations, custom domain, webhooks — is in **`DEPLOY.md`**.
 
 ## What is the "tenant"?
 
@@ -68,20 +68,9 @@ In a multi-tenant SaaS, a **tenant = one paying customer of the platform** — f
 
 Every database table has a `businessId` foreign key, and `JwtAuthGuard` resolves the current `businessId` from the JWT — so a Business can never see another Business's data. This is the "row-level multi-tenancy" pattern from §5.1 of `docs/backendImpl(1).md`. Invariant 9 ("no business sees another business's data") is enforced by always scoping queries by `businessId`.
 
-## Choosing Redis: Upstash vs Memorystore
+## Redis in production
 
-|                  | Upstash                                          | Memorystore (Basic)                   | Memorystore (Standard HA) |
-| ---------------- | ------------------------------------------------ | ------------------------------------- | ------------------------- |
-| Cost (1GB)       | $0/mo free tier (10k cmds/day) → pay-per-request | ~$30/mo flat                          | ~$60+/mo flat             |
-| Setup            | Sign up → copy `REDIS_URL`                       | Needs Serverless VPC Access connector | Same + replica config     |
-| Latency          | 5–50ms (global edge)                             | <1ms (same-region)                    | <1ms                      |
-| Persistence      | RDB + AOF                                        | RDB optional                          | RDB + replication         |
-| Cloud Run wiring | Just `REDIS_URL`                                 | VPC connector + private IP env var    | Same                      |
-
-**Recommendation**: Upstash now, switch to Memorystore Standard once you have steady production traffic (>50 req/s) or need sub-5ms latency for BullMQ jobs.
-
-- **Upstash URL**: `rediss://default:<password>@<endpoint>.upstash.io:6379`
-- **Memorystore URL**: `redis://10.x.x.x:6379` (private IP, requires VPC connector at deploy time)
+Production Redis is a **Railway-managed Redis** service in the same project; the backend reads it via the reference variable `REDIS_URL = ${{Redis.REDIS_URL}}` over Railway's private network. (Upstash / Memorystore were considered but dropped on cost — see `DEPLOY.md`.)
 
 ## Windows install troubleshooting
 
@@ -118,87 +107,11 @@ pnpm add -g pnpm
 
 Already fixed in `package.json` (bumped to 7.1.4). Re-run `pnpm install`.
 
-## Cloud SQL setup (one-time, in Google Cloud Console)
+## Postgres in production
 
-Your instance: `agenticemployee:europe-west3:agentic-employee-database`
-(PostgreSQL 18, public IP `34.107.74.128`).
+Production Postgres is a **Railway-managed Postgres** service; the backend reads it via the reference variable `DATABASE_URL = ${{Postgres.DATABASE_URL}}` over Railway's private network, and migrations run with `prisma migrate deploy` (set as Railway's pre-deploy command). Secrets live in the service's **Variables** (Railway encrypts them at rest) — there is no separate Secret Manager.
 
-### Required changes BEFORE connecting
-
-1. **Enable "Allow only SSL connections"**
-   Console → SQL → your instance → Connections → Networking → enable
-   _"Allow only SSL connections"_. The default ("Disabled") sends passwords in
-   plaintext. This is non-negotiable for any real credentials.
-
-2. **Create the application database and user**
-   Connect to the default `postgres` DB via the Cloud SQL console's
-   "Open in Cloud Shell" or `gcloud sql connect`, then:
-
-   ```sql
-   CREATE DATABASE whatsapp_agent;
-   CREATE USER whatsapp_agent_app WITH PASSWORD 'replace-with-output-of-openssl-rand-base64-32';
-   GRANT ALL PRIVILEGES ON DATABASE whatsapp_agent TO whatsapp_agent_app;
-
-   \c whatsapp_agent
-   GRANT ALL ON SCHEMA public TO whatsapp_agent_app;
-   ```
-
-3. **Enable Cloud SQL Admin API**
-   ```bash
-   gcloud services enable sqladmin.googleapis.com
-   ```
-
-### Local development — Cloud SQL Auth Proxy
-
-```bash
-# Download the proxy (Windows x64 example):
-curl -o cloud-sql-proxy.exe https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.13.0/cloud-sql-proxy-x64.exe
-
-# Authenticate once:
-gcloud auth application-default login
-
-# Run the proxy (separate terminal, leave running):
-./cloud-sql-proxy.exe --port 5432 agenticemployee:europe-west3:agentic-employee-database
-```
-
-Then in `.env`:
-
-```
-DATABASE_URL=postgresql://whatsapp_agent_app:STRONG_PW@localhost:5432/whatsapp_agent?schema=public&sslmode=disable
-```
-
-(`sslmode=disable` is correct here — the proxy itself encrypts the tunnel to
-Google. SSL is enforced between proxy and Cloud SQL automatically.)
-
-### Cloud Run deployment
-
-```bash
-# Build & push the image:
-gcloud builds submit --tag gcr.io/agenticemployee/whatsapp-agent-backend
-
-# Deploy with Cloud SQL Unix socket mount:
-gcloud run deploy whatsapp-agent-backend \
-  --image gcr.io/agenticemployee/whatsapp-agent-backend \
-  --region europe-west3 \
-  --add-cloudsql-instances agenticemployee:europe-west3:agentic-employee-database \
-  --set-env-vars "NODE_ENV=production,PORT=3000" \
-  --set-secrets "DATABASE_URL=DATABASE_URL:latest,REDIS_URL=REDIS_URL:latest,JWT_SECRET=JWT_SECRET:latest,JWT_REFRESH_SECRET=JWT_REFRESH_SECRET:latest,ENCRYPTION_KEY=ENCRYPTION_KEY:latest" \
-  --min-instances 1
-```
-
-On Cloud Run, `DATABASE_URL` uses the auto-mounted Unix socket:
-
-```
-postgresql://whatsapp_agent_app:STRONG_PW@/whatsapp_agent?host=/cloudsql/agenticemployee:europe-west3:agentic-employee-database&schema=public
-```
-
-Store secrets in **Secret Manager**, not as plaintext env vars:
-
-```bash
-echo -n "postgresql://..." | gcloud secrets create DATABASE_URL --data-file=-
-echo -n "$(openssl rand -base64 48)" | gcloud secrets create JWT_SECRET --data-file=-
-# etc.
-```
+Full setup — provisioning Postgres + Redis, all Variables, migrations, custom domain, and webhook URLs — is in **`DEPLOY.md`**.
 
 ## API endpoints (P0 + P1 + P2)
 
@@ -265,7 +178,7 @@ curl -X POST http://localhost:3000/webhook/whatsapp `
 # → 401 Unauthorized
 ```
 
-If all of those pass, P2 is verified per the §14 checklist. The "a reply sends" criterion requires real Meta credentials + a public webhook URL (ngrok / Cloud Run) — defer that to P12 deploy unless you want to wire ngrok now.
+If all of those pass, P2 is verified per the §14 checklist. The "a reply sends" criterion requires real Meta credentials + a public webhook URL (ngrok / the Railway deploy) — defer that to deploy unless you want to wire ngrok now.
 
 ## Supply-chain security
 

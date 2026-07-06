@@ -14,7 +14,7 @@ import { PrismaService } from '../common/services/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/dto/notification-type.enum';
 import { ReceiptSendQueue } from '../receipts/queue/receipt-send.queue';
-import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
+import { OutboundNotificationService } from '../whatsapp/outbound-notification.service';
 import { BULLMQ_CONNECTION, ORDER_PAID_QUEUE_NAME } from './constants';
 import type { OrderPaidJobPayload } from './order-paid-job.types';
 
@@ -62,10 +62,12 @@ export class OrderPaidWorker implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(BULLMQ_CONNECTION) private readonly connection: Redis,
     private readonly prisma: PrismaService,
-    private readonly sender: WhatsappSenderService,
     private readonly notifications: NotificationsService,
     private readonly receiptQueue: ReceiptSendQueue,
     private readonly config: ConfigService<EnvConfig, true>,
+    // Window-aware customer send: free-form inside 24h, owner-approved template
+    // outside it (or skip when the owner hasn't opted in).
+    private readonly outboundNotifications: OutboundNotificationService,
   ) {}
 
   onModuleInit(): void {
@@ -145,22 +147,25 @@ export class OrderPaidWorker implements OnModuleInit, OnModuleDestroy {
           `• ${i.quantity}× ${i.productName} — ${formatNaira(Number(i.unitPrice))}`,
       )
       .join('\n');
+    const orderShort = order.id.slice(-6).toUpperCase();
+    const total = formatNaira(Number(order.totalAmount));
     const body =
-      `✅ Payment received! Order #${order.id.slice(-6).toUpperCase()}\n\n` +
+      `✅ Payment received! Order #${orderShort}\n\n` +
       `${lines}\n\n` +
-      `Total: ${formatNaira(Number(order.totalAmount))}\n\n` +
+      `Total: ${total}\n\n` +
       `We'll let you know once it ships.`;
 
-    const ctx = await this.sender.getTenantContext(order.businessId);
-    await this.sender.sendMessageRateLimited(
-      ctx.phoneNumberId,
-      order.customerPhone,
-      {
-        type: 'text',
-        body,
-      },
-      { ctx, businessId: order.businessId },
-    );
+    // Payment webhooks can land hours after the customer's last message — i.e.
+    // outside the 24h window. The window-aware sender uses free-form text when
+    // the window is open, and the owner's approved ORDER_PAID template
+    // ({{1}} order #, {{2}} total) when it's closed (or skips if not opted in).
+    await this.outboundNotifications.sendCustomerTransactional({
+      businessId: order.businessId,
+      customerPhone: order.customerPhone,
+      event: 'ORDER_PAID',
+      freeFormText: body,
+      templateParams: [orderShort, total],
+    });
   }
 
   private async notifyOwner(order: OrderForNotify): Promise<void> {

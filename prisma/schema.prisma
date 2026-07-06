@@ -248,6 +248,20 @@ model Business {
   // urgent paths). UI is on the Settings page.
   notificationPrefs Json @default("{\"ORDER_PAID\":[\"EMAIL\",\"WHATSAPP\"],\"LOW_STOCK\":[\"EMAIL\"],\"OUT_OF_STOCK\":[\"EMAIL\",\"WHATSAPP\"],\"SUPPORT_ESCALATION\":[\"EMAIL\"],\"HUMAN_TAKEOVER_REQUESTED\":[\"EMAIL\",\"WHATSAPP\"],\"REFUND_ESCALATED\":[\"EMAIL\",\"WHATSAPP\"],\"SHIPMENT_DELIVERED\":[\"EMAIL\"],\"RESUME_AGENT_PROMPT\":[\"WHATSAPP\"],\"REFUND_EXECUTED\":[\"WHATSAPP\"]}")
 
+  // Outside-24h-window customer messaging (owner-gated, OFF by default). Once
+  // the WhatsApp customer-service window has closed, a transactional message to
+  // the customer can ONLY go out as a Meta-approved template. We never auto-send
+  // unless the owner turns this on AND maps the event to one of their approved
+  // templates. Shape of `eventTemplates`:
+  //   { "<EVENT>": { "templateName": string, "language": string } }
+  // EVENT ∈ ORDER_PAID | SHIPMENT_DELIVERED | REFUND_EXECUTED. The owner's
+  // template body params are positional (documented in the Settings UI):
+  //   ORDER_PAID         → {{1}} order #, {{2}} total
+  //   SHIPMENT_DELIVERED → {{1}} order #
+  //   REFUND_EXECUTED    → {{1}} order #, {{2}} amount
+  outsideWindowTemplatesEnabled Boolean @default(false)
+  eventTemplates                Json?
+
   // Receipts (P-receipts). VAT toggle off by default; only registered businesses
   // need it. Address + footer note feed the PDF receipt template.
   vatRegistered     Boolean @default(false)

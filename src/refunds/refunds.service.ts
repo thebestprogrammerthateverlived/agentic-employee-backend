@@ -15,6 +15,7 @@ import {
   PAYMENT_PROVIDER,
   PaymentProvider,
 } from '../payment/interfaces/payment-provider.interface';
+import { OutboundNotificationService } from '../whatsapp/outbound-notification.service';
 import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
 import { RefundType } from './dto/create-refund.dto';
 import { RefundExecuteQueue } from './queue/refund-execute.queue';
@@ -47,6 +48,8 @@ export class RefundsService {
     private readonly config: ConfigService<EnvConfig, true>,
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
     private readonly refundExecuteQueue: RefundExecuteQueue,
+    // Window-aware customer send (free-form inside 24h, owner template outside).
+    private readonly outboundNotifications: OutboundNotificationService,
   ) {}
 
   async list(
@@ -443,16 +446,18 @@ export class RefundsService {
     });
     if (!order) return;
     try {
-      const ctx = await this.sender.getTenantContext(businessId);
-      await this.sender.sendMessageRateLimited(
-        ctx.phoneNumberId,
-        order.customerPhone,
-        {
-          type: 'text',
-          body: `Good news — your refund has been processed. Please allow 3–15 business days for the funds to reflect in your account.`,
-        },
-        { ctx, businessId },
-      );
+      const orderShort = orderId.slice(-6).toUpperCase();
+      const amount = `₦${Number(order.totalAmount).toLocaleString('en-NG')}`;
+      // A refund can complete days after the chat — window-aware send: free-form
+      // inside 24h, the owner's approved REFUND_EXECUTED template
+      // ({{1}} order #, {{2}} amount) outside it.
+      await this.outboundNotifications.sendCustomerTransactional({
+        businessId,
+        customerPhone: order.customerPhone,
+        event: 'REFUND_EXECUTED',
+        freeFormText: `Good news — your refund has been processed. Please allow 3–15 business days for the funds to reflect in your account.`,
+        templateParams: [orderShort, amount],
+      });
     } catch (err) {
       this.logger.warn(
         `notifyCustomerRefundCompleted failed for ${orderId}: ${(err as Error).message}`,

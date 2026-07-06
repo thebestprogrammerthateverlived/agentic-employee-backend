@@ -3,13 +3,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 
 /**
- * Bedrock pricing (USD per 1M tokens) as of 2026-06. Update if model changes.
+ * Bedrock pricing (USD per 1M tokens). Verified 2026-07-06. Update if model changes.
+ * Claude Haiku 4.5 is $1.00 input / $5.00 output per 1M tokens on Bedrock
+ * (matches Anthropic's list price). Cross-region inference profiles (the `us.`
+ * prefix) are billed at the source-region price — no separate surcharge to add.
  * Source: https://aws.amazon.com/bedrock/pricing/
  */
 const PRICING: Record<string, { inputPerM: number; outputPerM: number }> = {
   'us.anthropic.claude-haiku-4-5-20251001-v1:0': {
-    inputPerM: 0.8,
-    outputPerM: 4.0,
+    inputPerM: 1.0,
+    outputPerM: 5.0,
   },
   // Fallback for unknown models — conservative estimate.
   _default: { inputPerM: 1.0, outputPerM: 5.0 },

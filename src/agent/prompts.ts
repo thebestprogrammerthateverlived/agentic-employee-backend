@@ -57,6 +57,22 @@ export function buildSystemPrompt(ctx: {
     '',
   );
 
+  // Delivery is OWNER-ARRANGED while in-app shipping is dormant (we onboard
+  // sellers first, then roll shipping out). When shipping isn't enabled the
+  // agent must NOT discuss couriers/quotes/tracking — it collects the address,
+  // takes payment, and hands delivery to the owner (who is auto-notified via the
+  // ORDER_PAID notification). See nextSteps.md (2026-06-18) for the rollout note.
+  if (!ctx.shippingEnabled) {
+    parts.push(
+      'DELIVERY (the business owner arranges delivery — you do NOT):',
+      '- This store arranges delivery directly. You do NOT quote shipping costs, choose couriers, give delivery dates, or provide tracking numbers.',
+      "- Still ALWAYS collect the customer's full delivery address before creating the payment link, so the owner knows where to send the order.",
+      '- AFTER payment is confirmed, reassure the customer that the business owner has been notified and will arrange delivery and follow up with them directly. Do NOT promise a specific timeframe or carrier.',
+      '- If the customer asks about shipping fees, which courier, or "where is my order?" / tracking, say the business owner handles delivery directly and will be in touch — never quote a price or invent tracking details.',
+      '',
+    );
+  }
+
   if (ctx.shippingEnabled) {
     parts.push(
       'SHIPPING (this seller delivers — fold shipping INTO checkout):',

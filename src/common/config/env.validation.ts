@@ -86,19 +86,20 @@ class EnvironmentVariables {
   @IsBoolean() COOKIE_SECURE!: boolean;
   @IsOptional() @IsString() COOKIE_DOMAIN?: string;
 
-  @IsString()
-  EMAIL_SMTP_HOST!: string;
+  // ---- Email (Resend HTTP API). RESEND_API_KEY is optional during scaffold;
+  // EmailService throws a clear ServiceUnavailableException at point of use if
+  // it's missing. Required in production (see productionRequiredKeys below).
+  @IsOptional() @IsString() RESEND_API_KEY?: string;
+  @IsOptional() @IsString() EMAIL_FROM?: string;
 
-  @IsInt()
-  @Min(1)
-  EMAIL_SMTP_PORT!: number;
-
-  @IsBoolean()
-  EMAIL_SMTP_SECURE!: boolean;
-
+  // ---- Legacy Gmail SMTP vars — unused after the Resend migration, kept
+  // optional so old .env files still validate. Safe to delete once all envs
+  // have dropped them.
+  @IsOptional() @IsString() EMAIL_SMTP_HOST?: string;
+  @IsOptional() @IsInt() @Min(1) EMAIL_SMTP_PORT?: number;
+  @IsOptional() @IsBoolean() EMAIL_SMTP_SECURE?: boolean;
   @IsOptional() @IsString() EMAIL_SMTP_USER?: string;
   @IsOptional() @IsString() EMAIL_SMTP_PASS?: string;
-  @IsOptional() @IsString() EMAIL_FROM?: string;
 
   // ---- AWS Bedrock (agent LLM — Claude via the Converse API). Bearer-token
   // auth: AWS_BEARER_TOKEN_BEDROCK is read by the AWS SDK directly; declared
@@ -165,9 +166,26 @@ export function validateEnv(
     return String(value).toLowerCase() === 'true';
   };
 
+  // Treat blank/whitespace-only env values as "unset". @IsOptional() only skips
+  // null/undefined, so a stray `KEY=` (empty string) in an old .env would
+  // otherwise fail @IsInt/@IsBoolean checks instead of falling through.
+  const blankToUndefined = (value: unknown): unknown =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value;
+
   const coerced = {
     ...config,
     PORT: config.PORT ? Number(config.PORT) : 3000,
+    // Legacy Gmail SMTP vars — unused after the Resend migration. Normalize the
+    // blanks left in existing .env files so they don't trip validation.
+    EMAIL_SMTP_HOST: blankToUndefined(config.EMAIL_SMTP_HOST),
+    EMAIL_SMTP_PORT: config.EMAIL_SMTP_PORT
+      ? Number(config.EMAIL_SMTP_PORT)
+      : undefined,
+    EMAIL_SMTP_SECURE: blankToUndefined(config.EMAIL_SMTP_SECURE) === undefined
+      ? undefined
+      : parseBoolean(config.EMAIL_SMTP_SECURE, false),
+    EMAIL_SMTP_USER: blankToUndefined(config.EMAIL_SMTP_USER),
+    EMAIL_SMTP_PASS: blankToUndefined(config.EMAIL_SMTP_PASS),
     META_API_VERSION: config.META_API_VERSION ?? 'v25.0',
     FRONTEND_URL: config.FRONTEND_URL ?? 'http://localhost:3001',
     COOKIE_SAMESITE: config.COOKIE_SAMESITE ?? 'lax',
@@ -176,9 +194,6 @@ export function validateEnv(
       config.COOKIE_SECURE,
       String(config.NODE_ENV) === 'production',
     ),
-    EMAIL_SMTP_HOST: config.EMAIL_SMTP_HOST ?? 'smtp.gmail.com',
-    EMAIL_SMTP_PORT: config.EMAIL_SMTP_PORT ? Number(config.EMAIL_SMTP_PORT) : 465,
-    EMAIL_SMTP_SECURE: parseBoolean(config.EMAIL_SMTP_SECURE, true),
     PLATFORM_REVENUE_SHARE_PERCENT: config.PLATFORM_REVENUE_SHARE_PERCENT
       ? Number(config.PLATFORM_REVENUE_SHARE_PERCENT)
       : 5,
@@ -257,9 +272,9 @@ export function validateEnv(
       'AWS_REGION',
       'BEDROCK_MODEL_ID',
       'AWS_BEARER_TOKEN_BEDROCK',
-      // Email delivery (onboarding OTP + reset + low-stock + owner alerts).
-      'EMAIL_SMTP_USER',
-      'EMAIL_SMTP_PASS',
+      // Email delivery via Resend (onboarding OTP + reset + low-stock + owner
+      // alerts + receipts). EMAIL_FROM must be on the verified Resend domain.
+      'RESEND_API_KEY',
       'EMAIL_FROM',
       // Prod runs cross-subdomain (api.x.com / app.x.com) so the cookie domain
       // must be explicit. SameSite=none + cross-site needs an explicit domain.
