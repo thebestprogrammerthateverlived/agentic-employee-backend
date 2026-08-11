@@ -27,6 +27,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 
 import { EnvConfig } from '../common/config/env.config';
+import type { WaCommand } from './slash-commands';
 
 export interface MetaGraphContext {
   wabaId: string;
@@ -351,6 +352,212 @@ export class MetaGraphService {
     }
   }
 
+  /**
+   * Configure native slash commands + ice breakers for a phone number.
+   * `POST /{phone_number_id}/conversational_automation`
+   * Ref: developers.facebook.com/docs/whatsapp/cloud-api/phone-numbers/conversational-components
+   */
+  async setConversationalComponents(
+    phoneNumberId: string,
+    accessToken: string,
+    config: {
+      commands?: WaCommand[];
+      prompts?: string[]; // ice breakers
+      enableWelcomeMessage?: boolean;
+    },
+  ): Promise<void> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      phoneNumberId,
+    )}/conversational_automation`;
+    const body: Record<string, unknown> = {};
+    if (config.commands) body.commands = config.commands;
+    if (config.prompts) body.prompts = config.prompts;
+    if (config.enableWelcomeMessage !== undefined) {
+      body.enable_welcome_message = config.enableWelcomeMessage;
+    }
+    await this.request<{ success?: boolean }>(url, accessToken, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Meta Commerce catalog (Track B — native WhatsApp cart). Endpoints verified
+  // online 2026-07-16:
+  //   - create catalog: POST /{business_id}/owned_product_catalogs {name,vertical}
+  //     → { id }  (developers.facebook.com/docs/graph-api/reference/business/owned_product_catalogs)
+  //   - list connected: GET  /{waba_id}/product_catalogs
+  //   - connect:        POST /{waba_id}/product_catalogs {catalog_id} → {success}
+  //     (developers.facebook.com/docs/graph-api/reference/whats-app-business-account/product_catalogs)
+  //   - commerce cart:  POST /{phone_number_id}/whatsapp_commerce_settings?is_cart_enabled=&is_catalog_visible=
+  //   - push products:  POST /{catalog_id}/items_batch {item_type:PRODUCT_ITEM,requests[]}
+  //     (developers.facebook.com/docs/marketing-api/reference/product-catalog/items_batch)
+  //   - read products:  GET  /{catalog_id}/products?fields=…
+  // Permissions: whatsapp_business_management + catalog_management on the token.
+  // NB: the token passed here must carry catalog_management — confirm the seller's
+  // Business Integration token has it at go-live (Track B is verification-gated).
+  // ---------------------------------------------------------------------------
+
+  /** POST /{business_id}/owned_product_catalogs — create a Commerce catalog. */
+  async createCatalog(
+    businessMetaId: string,
+    name: string,
+    accessToken: string,
+  ): Promise<{ id: string }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      businessMetaId,
+    )}/owned_product_catalogs`;
+    return this.request<{ id: string }>(url, accessToken, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, vertical: 'commerce' }),
+    });
+  }
+
+  /** GET /{waba_id}/product_catalogs — catalogs already connected to a WABA. */
+  async listWabaCatalogs(
+    ctx: MetaGraphContext,
+  ): Promise<{ data: Array<{ id: string; name?: string }> }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      ctx.wabaId,
+    )}/product_catalogs?fields=id,name`;
+    return this.request<{ data: Array<{ id: string; name?: string }> }>(
+      url,
+      ctx.accessToken,
+      { method: 'GET' },
+    );
+  }
+
+  /** POST /{waba_id}/product_catalogs — connect a catalog to a WABA. */
+  async connectCatalogToWaba(
+    ctx: MetaGraphContext,
+    catalogId: string,
+  ): Promise<{ success: boolean }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      ctx.wabaId,
+    )}/product_catalogs`;
+    return this.request<{ success: boolean }>(url, ctx.accessToken, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ catalog_id: catalogId }),
+    });
+  }
+
+  /**
+   * POST /{phone_number_id}/whatsapp_commerce_settings — enable/disable the
+   * in-chat cart + catalog storefront icon. Meta takes these as QUERY params.
+   */
+  async setCommerceSettings(
+    phoneNumberId: string,
+    accessToken: string,
+    opts: { isCartEnabled?: boolean; isCatalogVisible?: boolean },
+  ): Promise<{ success?: boolean }> {
+    const params = new URLSearchParams();
+    if (opts.isCartEnabled !== undefined) {
+      params.set('is_cart_enabled', String(opts.isCartEnabled));
+    }
+    if (opts.isCatalogVisible !== undefined) {
+      params.set('is_catalog_visible', String(opts.isCatalogVisible));
+    }
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      phoneNumberId,
+    )}/whatsapp_commerce_settings?${params.toString()}`;
+    return this.request<{ success?: boolean }>(url, accessToken, {
+      method: 'POST',
+    });
+  }
+
+  /** GET /{phone_number_id}/whatsapp_commerce_settings — read cart/catalog flags. */
+  async getCommerceSettings(
+    phoneNumberId: string,
+    accessToken: string,
+  ): Promise<{
+    data: Array<{ is_cart_enabled?: boolean; is_catalog_visible?: boolean; id?: string }>;
+  }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      phoneNumberId,
+    )}/whatsapp_commerce_settings`;
+    return this.request<{
+      data: Array<{ is_cart_enabled?: boolean; is_catalog_visible?: boolean; id?: string }>;
+    }>(url, accessToken, { method: 'GET' });
+  }
+
+  /**
+   * POST /{catalog_id}/items_batch — create/update/delete catalog products.
+   * `requests[].data.id` is the retailer id (== our Product.metaRetailerId);
+   * price is "<amount> <ISO-4217>" (e.g. "45000.00 NGN"). ≤5000 items/request.
+   */
+  async pushCatalogItems(
+    catalogId: string,
+    accessToken: string,
+    requests: MetaItemsBatchRequest[],
+  ): Promise<{ handles?: string[]; validation_status?: unknown[] }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(catalogId)}/items_batch`;
+    return this.request<{ handles?: string[]; validation_status?: unknown[] }>(
+      url,
+      accessToken,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_type: 'PRODUCT_ITEM', requests }),
+      },
+    );
+  }
+
+  /** GET /{catalog_id}/products — read catalog products (import + reconcile), paged. */
+  async getCatalogProducts(
+    catalogId: string,
+    accessToken: string,
+    opts: { after?: string; limit?: number } = {},
+  ): Promise<{
+    data: MetaCatalogProduct[];
+    paging?: { cursors?: { after?: string }; next?: string };
+  }> {
+    const fields =
+      'id,retailer_id,name,description,price,currency,availability,image_url,url';
+    const params = new URLSearchParams({
+      fields,
+      limit: String(opts.limit ?? 100),
+    });
+    if (opts.after) params.set('after', opts.after);
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      catalogId,
+    )}/products?${params.toString()}`;
+    return this.request<{
+      data: MetaCatalogProduct[];
+      paging?: { cursors?: { after?: string }; next?: string };
+    }>(url, accessToken, { method: 'GET' });
+  }
+
+  /**
+   * GET /{catalog_id}/products filtered to specific retailer ids — a fast,
+   * targeted pull (one small call) for the just-in-time price check at checkout,
+   * instead of paging the whole catalog. Uses Meta's `filter` WCA expression
+   * {"retailer_id":{"is_any":[…]}} (verified 2026-07-16 the products edge accepts
+   * a JSON `filter`). Falls back gracefully at the caller if the filter errors.
+   */
+  async getCatalogProductsByRetailerIds(
+    catalogId: string,
+    accessToken: string,
+    retailerIds: string[],
+  ): Promise<{ data: MetaCatalogProduct[] }> {
+    const fields =
+      'id,retailer_id,name,description,price,currency,availability,image_url,url';
+    const filter = JSON.stringify({ retailer_id: { is_any: retailerIds } });
+    const params = new URLSearchParams({
+      fields,
+      filter,
+      limit: String(Math.min(Math.max(retailerIds.length, 1), 100)),
+    });
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      catalogId,
+    )}/products?${params.toString()}`;
+    return this.request<{ data: MetaCatalogProduct[] }>(url, accessToken, {
+      method: 'GET',
+    });
+  }
+
   private async request<T>(
     url: string,
     accessToken: string,
@@ -436,4 +643,40 @@ export interface MetaPhoneNumberInfo {
   status?: string;
   platform_type?: string;
   throughput?: { level?: string };
+}
+
+// ---- Meta Commerce catalog item shapes (items_batch + read) ----
+
+// Full product payload for a CREATE/UPDATE. Fields + formats verified online
+// 2026-07-16 (items_batch reference). `id` is the retailer/content id.
+export interface MetaCatalogItemData {
+  id: string;
+  title: string; // ≤100 chars
+  description: string; // ≤5000 chars
+  link: string; // product URL (required by Meta)
+  image: Array<{ url: string; tag?: string[] }>; // ≥1 image required on CREATE
+  price: string; // "<amount> <ISO-4217>", e.g. "45000.00 NGN"
+  brand: string;
+  availability: 'in stock' | 'out of stock' | 'available for order' | 'discontinued';
+  condition: 'new' | 'refurbished' | 'used';
+  sale_price?: string;
+}
+
+export interface MetaItemsBatchRequest {
+  method: 'CREATE' | 'UPDATE' | 'DELETE';
+  // DELETE only needs { id }; CREATE/UPDATE carry the full item data.
+  data: MetaCatalogItemData | { id: string };
+}
+
+// Subset of the product node returned by GET /{catalog_id}/products.
+export interface MetaCatalogProduct {
+  id: string; // Meta product node id (fb id), distinct from retailer_id
+  retailer_id: string;
+  name?: string;
+  description?: string;
+  price?: string; // Meta returns a formatted string (e.g. "₦45,000.00")
+  currency?: string;
+  availability?: string;
+  image_url?: string;
+  url?: string;
 }

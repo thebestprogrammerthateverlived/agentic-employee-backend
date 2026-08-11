@@ -43,6 +43,9 @@ export interface EnvConfig {
   PLATFORM_OPERATOR_PHONE?: string;
 
   FRONTEND_URL: string;
+  // Separate super-admin frontend origin (its own subdomain, behind Cloudflare
+  // Access). Added to the CORS allowlist so the admin app can call /admin/*.
+  ADMIN_FRONTEND_URL?: string;
 
   // Auth refresh-token cookie. Deployment-specific:
   //  - same-site (app+api share a domain): SameSite=lax.

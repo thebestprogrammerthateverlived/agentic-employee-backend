@@ -108,8 +108,13 @@ async function bootstrap(): Promise<void> {
   const config = app.get(ConfigService<EnvConfig, true>);
 
   // Credentialed cookies require an explicit origin (never `*`/reflect-all).
+  // Allowlist: the seller app + (optionally) the separate super-admin app.
+  const allowedOrigins = [
+    config.get('FRONTEND_URL', { infer: true }),
+    config.get('ADMIN_FRONTEND_URL', { infer: true }),
+  ].filter((o): o is string => !!o);
   await app.register(fastifyCors, {
-    origin: config.get('FRONTEND_URL', { infer: true }),
+    origin: allowedOrigins,
     credentials: true,
   });
 

@@ -188,6 +188,12 @@ export class UpdateProfileDto {
   @MaxLength(4000)
   customInstructions?: string;
 
+  // Re-engagement: opt-in for the AI to also nudge the customer in-window on an
+  // unpaid order (default off — the primary is the owner-escalation follow-up).
+  @IsOptional()
+  @IsBoolean()
+  aiFollowupEnabled?: boolean;
+
   /**
    * Per-NotificationType → enabled channels (EMAIL / WHATSAPP). Persisted to
    * `Business.notificationPrefs` (JSONB). Unknown enum values rejected; the

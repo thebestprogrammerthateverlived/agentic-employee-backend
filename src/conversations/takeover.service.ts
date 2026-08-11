@@ -159,6 +159,7 @@ export class TakeoverService {
       select: {
         id: true,
         businessId: true,
+        customerRef: true,
         customerPhone: true,
         customerName: true,
         agentPaused: true,
@@ -186,7 +187,9 @@ export class TakeoverService {
       return;
     }
 
-    const customerPhoneMasked = this.maskPhone(conv.customerPhone);
+    // Falls back to the channel-neutral ref so a non-WhatsApp conversation still
+    // gets a readable label instead of "null" in the owner's prompt.
+    const customerPhoneMasked = this.maskPhone(conv.customerPhone ?? conv.customerRef);
 
     try {
       await this.notifications.send(
@@ -297,6 +300,8 @@ export class TakeoverService {
       select: {
         id: true,
         businessId: true,
+        channel: true,
+        customerRef: true,
         customerPhone: true,
         agentPaused: true,
         pausedAt: true,
@@ -350,7 +355,13 @@ export class TakeoverService {
       try {
         await this.orchestrator.processMessage({
           businessId: conv.businessId,
-          customerPhone: conv.customerPhone,
+          // Replay on whatever channel the conversation actually lives on, so
+          // the agent resumes against the same state key it was paused on.
+          channel: conv.channel,
+          customerRef: conv.customerRef,
+          // Phone-shaped tools still need a real number; on a channel without
+          // one they get an empty string and refuse rather than act on a fake.
+          customerPhone: conv.customerPhone ?? '',
           conversationId,
           messageContent: latest.content,
           messageType: latest.messageType ?? 'text',
@@ -377,7 +388,7 @@ export class TakeoverService {
     }
     const conv = await this.prisma.conversation.findUnique({
       where: { id: conversationId },
-      select: { id: true, businessId: true, customerPhone: true },
+      select: { id: true, businessId: true, channel: true, customerPhone: true },
     });
     if (!conv) throw new NotFoundException('Conversation not found');
     if (conv.businessId !== ownerUserId) {
@@ -385,11 +396,20 @@ export class TakeoverService {
       // as 404 (defence-in-depth row-level isolation).
       throw new NotFoundException('Conversation not found');
     }
+    // This path sends over Meta, so it needs a real phone number. A conversation
+    // on a non-WhatsApp channel has none — fail loudly rather than hand `null` to
+    // the Graph API, which would 400 with something far less obvious.
+    if (conv.channel !== 'WHATSAPP' || !conv.customerPhone) {
+      throw new BadRequestException(
+        `Manual reply over WhatsApp is not available for a ${conv.channel} conversation`,
+      );
+    }
+    const customerPhone = conv.customerPhone;
 
     try {
       await this.sender.sendMessageRateLimited(
         (await this.sender.getTenantContext(conv.businessId)).phoneNumberId,
-        conv.customerPhone,
+        customerPhone,
         { type: 'text', body },
         { businessId: conv.businessId },
       );

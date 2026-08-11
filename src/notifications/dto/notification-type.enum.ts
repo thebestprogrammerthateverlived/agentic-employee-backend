@@ -14,6 +14,8 @@ export enum NotificationType {
   SHIPMENT_DELIVERED = 'SHIPMENT_DELIVERED',
   RESUME_AGENT_PROMPT = 'RESUME_AGENT_PROMPT',
   SECURITY_ALERT = 'SECURITY_ALERT',
+  // Re-engagement: nudge the business to follow up (call/email) on an unpaid order.
+  ORDER_FOLLOWUP = 'ORDER_FOLLOWUP',
 }
 
 export enum NotificationChannel {
@@ -33,4 +35,6 @@ export const DEFAULT_NOTIFICATION_PREFS: Record<NotificationType, NotificationCh
   [NotificationType.RESUME_AGENT_PROMPT]: [NotificationChannel.WHATSAPP],
   // Improvement #4 — owner security alert. EMAIL by default (per spec).
   [NotificationType.SECURITY_ALERT]: [NotificationChannel.EMAIL],
+  // Re-engagement: hit both channels — a call-to-follow-up should be hard to miss.
+  [NotificationType.ORDER_FOLLOWUP]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
 };

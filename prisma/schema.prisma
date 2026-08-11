@@ -38,6 +38,15 @@ enum ConversationStatus {
   RESOLVED
 }
 
+// Which surface a conversation arrived on. WHATSAPP is the original (and only)
+// channel through P13; WEB is the embedded website widget. Adding a channel here
+// is the whole point of the channel-abstraction refactor — identity, agent state
+// and reply rendering all key off it instead of assuming a phone number.
+enum ConversationChannel {
+  WHATSAPP
+  WEB
+}
+
 enum MessageRole {
   USER
   ASSISTANT
@@ -121,6 +130,8 @@ enum NotificationType {
   SHIPMENT_DELIVERED
   RESUME_AGENT_PROMPT
   SECURITY_ALERT
+  // Re-engagement: nudge the business to follow up (call/email) on an unpaid order.
+  ORDER_FOLLOWUP
 }
 
 enum NotificationChannel {
@@ -200,6 +211,14 @@ model Business {
   googleSheetColumnMap  Json? // {name:"A",price:"C",stock:"D",...}
   googleSheetLastOkAt   DateTime? // last successful healthCheck
 
+  // Meta Commerce catalog (Track B — native WhatsApp cart). Our platform is the
+  // source of truth: MANAGED inventory is mirrored up to this catalog, and an
+  // inbound `order` (cart) webhook is matched back to Product rows by
+  // metaRetailerId. Gated on Meta Business Verification; catalogEnabled is the
+  // per-seller flag (off by default so existing tenants are unaffected).
+  metaCatalogId  String?
+  catalogEnabled Boolean @default(false)
+
   // Flutterwave
   flutterwaveSubaccountId String?
   // Numeric subaccount id (FLW `data.id`) — distinct from the `RS_...` string in
@@ -275,6 +294,11 @@ model Business {
   businessType BusinessType @default(PRODUCTS)
   refundPolicy String? // optional free-text seller policy blurb the agent quotes.
 
+  // Re-engagement: opt-in for the AI to ALSO send the customer a gentle in-window
+  // reminder on an unpaid order. Off by default — the primary re-engagement is the
+  // owner-escalation nudge (call/WhatsApp them personally), which is harder to ignore.
+  aiFollowupEnabled Boolean @default(false)
+
   onboardingStatus OnboardingStatus @default(REGISTERED)
   isLive           Boolean          @default(false) // gated by §5.10
 
@@ -311,11 +335,22 @@ model Product {
   // can flip the whole business via Business.businessType=SERVICES; mixed
   // sellers (HYBRID) flip individual items here.
   refundable  Boolean  @default(true)
+  // Meta Commerce catalog link (Track B — native cart). metaRetailerId is this
+  // product's `retailer_id` in the seller's Meta catalog — the key the inbound
+  // `order` (cart) webhook carries. For products we create in Meta it equals this
+  // row's id; for an imported pre-existing catalog it's the seller's own retailer
+  // id. metaSyncedAt is the last successful push/pull with Meta.
+  metaRetailerId String?
+  metaSyncedAt   DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([businessId])
   @@index([businessId, isActive])
+  // Reverse lookup for the inbound `order` (cart) webhook:
+  // (businessId, product_retailer_id) → Product. Unique so no two products in a
+  // business share a retailer id; NULLs allowed (unsynced products).
+  @@unique([businessId, metaRetailerId])
   // §5.8: pg_trgm trigram GIN indexes for fuzzy product search. Declared in
   // the schema (not raw SQL) so Prisma's drift detection doesn't drop them.
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_name_trgm")
@@ -329,7 +364,17 @@ model Conversation {
   id                    String             @id @default(cuid())
   businessId            String
   business              Business           @relation(fields: [businessId], references: [id])
-  customerPhone         String
+  // Channel this conversation arrived on. Defaults to WHATSAPP so every
+  // pre-existing row keeps its meaning without a data migration.
+  channel               ConversationChannel @default(WHATSAPP)
+  // Channel-neutral customer identity and the real identity key for a
+  // conversation: the E.164 phone for WHATSAPP, a signed visitor/user id for WEB.
+  // Always present. Prefer this over customerPhone for anything identity-shaped.
+  customerRef           String
+  // WhatsApp-only. Nullable since P14 — a web visitor has no phone number. Still
+  // the right field for anything that genuinely needs to reach a phone (Meta
+  // sends, receipts, order records); guard for null before using it.
+  customerPhone         String?
   customerName          String?
   status                ConversationStatus @default(AI_HANDLING)
   escalatedAt           DateTime?
@@ -355,8 +400,13 @@ model Conversation {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  @@unique([businessId, customerPhone])
+  // Identity is (business, channel, ref) — NOT the phone. Replaces the old
+  // [businessId, customerPhone] unique, which made a phone number mandatory.
+  @@unique([businessId, channel, customerRef])
   @@index([businessId, status])
+  // customerPhone is no longer part of a unique index but is still filtered on
+  // (owner recall search, receipts); keep it indexed so those stay fast.
+  @@index([businessId, customerPhone])
 }
 
 // ---------- Message ----------
@@ -411,6 +461,10 @@ model Order {
   // Public, no-auth deep-link token for the customer's track-order page.
   // High-entropy 32 random bytes (hex); compared via timingSafeEqual on read.
   publicTrackToken String? @unique
+
+  // Re-engagement: set once we've pinged the business to follow up on this unpaid
+  // order (so the scheduler never double-nudges). Null = not yet escalated.
+  followUpNotifiedAt DateTime?
 
   items          OrderItem[]
   payment        Payment?
@@ -587,4 +641,42 @@ model UsageLog {
 
   @@index([businessId, createdAt])
   @@index([businessId, model, createdAt])
+}
+
+// ---------- Platform admin (super-admin / operator) ----------
+//
+// Hand-provisioned operator account, SEPARATE from Business/seller accounts for
+// security isolation (a seller can never be escalated to admin, and admin creds
+// live in their own table). Login = password + MANDATORY authenticator TOTP (RFC
+// 6238). NOT public-signup-creatable — provisioned via the `admin:create` CLI.
+// Backs the super-admin dashboard (roadmap #6).
+model PlatformAdmin {
+  id           String  @id @default(cuid())
+  email        String  @unique
+  passwordHash String
+  // TOTP secret (base32), set at provisioning; totpEnabled gates whether a login
+  // code is required (true after provisioning — TOTP is mandatory).
+  totpSecret  String?
+  totpEnabled Boolean @default(false)
+  // Bumped to invalidate outstanding admin JWTs (logout-everywhere / rotate).
+  tokenVersion Int       @default(0)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  auditLogs PlatformAdminAuditLog[]
+}
+
+// Append-only audit trail of operator actions (logins + sensitive cross-tenant
+// reads), per the locked super-admin decision.
+model PlatformAdminAuditLog {
+  id        String        @id @default(cuid())
+  adminId   String
+  admin     PlatformAdmin @relation(fields: [adminId], references: [id])
+  action    String // login | login_failed | totp_enabled | view_summary | view_sellers | view_usage
+  ip        String?
+  detail    Json?
+  createdAt DateTime @default(now())
+
+  @@index([adminId, createdAt])
 }

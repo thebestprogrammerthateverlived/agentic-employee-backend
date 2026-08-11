@@ -41,6 +41,10 @@ import {
   securityAlertTemplate,
   type SecurityAlertPayload,
 } from './templates/security-alert';
+import {
+  orderFollowupTemplate,
+  type OrderFollowupPayload,
+} from './templates/order-followup';
 
 // Discriminated union — keeps the public send() typed end-to-end.
 type AnyPayload =
@@ -53,7 +57,8 @@ type AnyPayload =
   | RefundExecutedPayload
   | ShipmentDeliveredPayload
   | ResumeAgentPromptPayload
-  | SecurityAlertPayload;
+  | SecurityAlertPayload
+  | OrderFollowupPayload;
 
 interface RenderedTemplate {
   subject?: string;
@@ -241,6 +246,12 @@ export class NotificationsService {
         return channel === NotificationChannel.EMAIL
           ? orderPaidTemplate.email(p)
           : { body: orderPaidTemplate.whatsapp(p).body };
+      }
+      case NotificationType.ORDER_FOLLOWUP: {
+        const p = payload as OrderFollowupPayload;
+        return channel === NotificationChannel.EMAIL
+          ? orderFollowupTemplate.email(p)
+          : { body: orderFollowupTemplate.whatsapp(p).body };
       }
       case NotificationType.LOW_STOCK: {
         const p = payload as LowStockPayload;

@@ -23,6 +23,7 @@ import {
 import { toE164 } from './phone.util';
 import type {
   OutboundCtaUrl,
+  OutboundImage,
   OutboundInteractiveButtons,
   OutboundInteractiveList,
   OutboundMessage,
@@ -49,6 +50,18 @@ const WA_TENANT_PER_MINUTE = 30;
 const WA_PAIR_COOLDOWN_SECONDS = 6;
 const WA_TENANT_WINDOW_TTL_SECONDS = 70; // > 1 minute, lets the counter expire cleanly
 
+// Meta error codes that indicate a transient / server-side failure worth
+// retrying the same message on. 131000 ("Something went wrong") and 131016
+// ("Service temporarily unavailable") are Meta's generic transient errors;
+// 1 ("API Unknown") and 2 ("API Service") are API-level temporary failures.
+// Verified 2026-07-13: Meta's own guidance for 131000 is "wait and retry".
+// A non-2xx here means Meta did NOT accept the message, so re-sending is safe
+// (no double-delivery risk). Non-transient codes (bad recipient, re-engagement,
+// template issues, etc.) fail fast without retry.
+const TRANSIENT_META_ERROR_CODES = new Set([1, 2, 131000, 131016]);
+const WA_SEND_MAX_ATTEMPTS = 3;
+const WA_SEND_RETRY_BASE_MS = 400; // linear backoff: 400ms, 800ms between tries
+
 interface SendRateLimitedOptions {
   ctx?: SenderContext;
   businessId?: string;
@@ -56,6 +69,11 @@ interface SendRateLimitedOptions {
   // When true, do NOT enqueue a retry job — used by the retry worker itself so
   // we don't infinitely re-queue.
   skipRetryEnqueue?: boolean;
+  // When true, skip the 1-msg/6s pair cooldown for THIS send. Used only for
+  // legitimate multi-message transactional turns (native-cart ack → confirmation
+  // card → payment link) where two quick sends to the same customer are expected
+  // and correct. The 30/min per-tenant cap still applies.
+  bypassPairCooldown?: boolean;
 }
 
 /**
@@ -134,35 +152,112 @@ export class WhatsappSenderService {
 
     const apiVersion = this.config.get('META_API_VERSION', { infer: true });
     const url = `https://graph.facebook.com/${apiVersion}/${ctx.phoneNumberId}/messages`;
+    const body = JSON.stringify(payload);
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${ctx.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
+    // Retry transient Meta failures (131000 / 131016 / 5xx) with a short linear
+    // backoff. Without this, a single transient blip drops the message — which
+    // previously killed live checkouts mid-conversation. We retry only the send,
+    // not the whole agent turn, so we don't re-run the LLM or re-send earlier
+    // messages.
+    for (let attempt = 1; attempt <= WA_SEND_MAX_ATTEMPTS; attempt++) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ctx.token}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      });
 
-    if (!res.ok) {
+      if (res.ok) {
+        const data = (await res.json()) as MetaSendResponse;
+        const messageId = data.messages?.[0]?.id;
+        if (!messageId) {
+          throw new InternalServerErrorException(
+            'Meta send returned no message id',
+          );
+        }
+        if (attempt > 1) {
+          this.logger.log(
+            `Meta send recovered for ${recipient} on attempt ${attempt}/${WA_SEND_MAX_ATTEMPTS}`,
+          );
+        }
+        return { messageId };
+      }
+
       const errorBody = await res.text();
-      this.logger.error(
-        `Meta send failed ${res.status} for ${recipient}: ${errorBody}`,
+      const code = this.parseMetaErrorCode(errorBody);
+      const isTransient =
+        res.status >= 500 ||
+        (code !== undefined && TRANSIENT_META_ERROR_CODES.has(code));
+
+      if (!isTransient || attempt === WA_SEND_MAX_ATTEMPTS) {
+        this.logger.error(
+          `Meta send failed ${res.status} for ${recipient} (attempt ${attempt}/${WA_SEND_MAX_ATTEMPTS}): ${errorBody}`,
+        );
+        throw new HttpException(
+          `Meta send failed: ${res.status}`,
+          res.status >= 500 ? 502 : res.status,
+        );
+      }
+
+      const delayMs = WA_SEND_RETRY_BASE_MS * attempt;
+      this.logger.warn(
+        `Meta send transient error ${res.status} (code=${code ?? 'n/a'}) for ${recipient} — retrying in ${delayMs}ms (attempt ${attempt}/${WA_SEND_MAX_ATTEMPTS})`,
       );
-      throw new HttpException(
-        `Meta send failed: ${res.status}`,
-        res.status >= 500 ? 502 : res.status,
-      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
 
-    const data = (await res.json()) as MetaSendResponse;
-    const messageId = data.messages?.[0]?.id;
-    if (!messageId) {
-      throw new InternalServerErrorException(
-        'Meta send returned no message id',
+    // Unreachable: the loop either returns on success or throws on the final
+    // attempt. Kept for exhaustiveness / type-safety.
+    throw new InternalServerErrorException('Meta send exhausted retries');
+  }
+
+  /**
+   * Show a typing indicator to the customer (the "…" bubble) AND mark their
+   * message read (two blue ticks) in one call — per Meta, sending a typing
+   * indicator auto-marks the message read. Auto-dismisses when we send the reply
+   * or after 25s. Best-effort: never throws, never blocks the agent turn.
+   * Ref: developers.facebook.com/documentation/business-messaging/whatsapp/typing-indicators
+   */
+  async sendTypingIndicator(ctx: SenderContext, messageId: string): Promise<void> {
+    if (!messageId) return;
+    if (process.env.WHATSAPP_DEV_LOG_ONLY === 'true') {
+      this.logger.debug(`[WA_DEV_LOG_ONLY] typing indicator for ${messageId}`);
+      return;
+    }
+    const apiVersion = this.config.get('META_API_VERSION', { infer: true });
+    const url = `https://graph.facebook.com/${apiVersion}/${ctx.phoneNumberId}/messages`;
+    try {
+      await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ctx.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: messageId,
+          typing_indicator: { type: 'text' },
+        }),
+      });
+    } catch (err) {
+      this.logger.debug(
+        `typing indicator failed for ${messageId}: ${(err as Error).message}`,
       );
     }
-    return { messageId };
+  }
+
+  /** Best-effort extraction of Meta's numeric error code from a failed response
+   *  body so we can decide whether the failure is transient. */
+  private parseMetaErrorCode(body: string): number | undefined {
+    try {
+      const parsed = JSON.parse(body) as { error?: { code?: number } };
+      return parsed.error?.code;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -244,21 +339,25 @@ export class WhatsappSenderService {
       throw new WhatsappRateLimitedException();
     }
 
-    // (2) Pair cooldown — 1 msg / 6s / (tenant, customer).
-    const pairKey = `wa:rate:pair:${phoneNumberId}:${recipient}`;
-    const pairSet = await this.redis.set(
-      pairKey,
-      '1',
-      'EX',
-      WA_PAIR_COOLDOWN_SECONDS,
-      'NX',
-    );
-    if (pairSet === null) {
-      // Key already existed → another send to this customer in the window.
-      this.logger.warn(
-        `[WA_RATE] pair cooldown skip phoneNumberId=${phoneNumberId} customer=${recipient}`,
+    // (2) Pair cooldown — 1 msg / 6s / (tenant, customer). Skipped for
+    // transactional multi-message turns (checkout) that legitimately send twice
+    // in quick succession.
+    if (!opts.bypassPairCooldown) {
+      const pairKey = `wa:rate:pair:${phoneNumberId}:${recipient}`;
+      const pairSet = await this.redis.set(
+        pairKey,
+        '1',
+        'EX',
+        WA_PAIR_COOLDOWN_SECONDS,
+        'NX',
       );
-      throw new WhatsappPairCooldownException();
+      if (pairSet === null) {
+        // Key already existed → another send to this customer in the window.
+        this.logger.warn(
+          `[WA_RATE] pair cooldown skip phoneNumberId=${phoneNumberId} customer=${recipient}`,
+        );
+        throw new WhatsappPairCooldownException();
+      }
     }
 
     return this.send(ctx, recipient, payload);
@@ -273,6 +372,8 @@ export class WhatsappSenderService {
     switch (msg.type) {
       case 'text':
         return this.textPayload(base, msg);
+      case 'image':
+        return this.imagePayload(base, msg);
       case 'interactive_buttons':
         return this.buttonsPayload(base, msg);
       case 'interactive_list':
@@ -292,6 +393,17 @@ export class WhatsappSenderService {
     };
   }
 
+  private imagePayload(base: object, msg: OutboundImage): unknown {
+    return {
+      ...base,
+      type: 'image',
+      image: {
+        link: msg.link,
+        ...(msg.caption ? { caption: msg.caption } : {}),
+      },
+    };
+  }
+
   private buttonsPayload(base: object, msg: OutboundInteractiveButtons): unknown {
     if (msg.buttons.length > 3) {
       throw new InternalServerErrorException(
@@ -305,12 +417,19 @@ export class WhatsappSenderService {
         );
       }
     }
+    // Header precedence: an image header (product card) wins over a text header —
+    // Meta permits exactly one header object per interactive message.
+    const header = msg.headerImageUrl
+      ? { header: { type: 'image', image: { link: msg.headerImageUrl } } }
+      : msg.header
+        ? { header: { type: 'text', text: msg.header } }
+        : {};
     return {
       ...base,
       type: 'interactive',
       interactive: {
         type: 'button',
-        ...(msg.header ? { header: { type: 'text', text: msg.header } } : {}),
+        ...header,
         body: { text: msg.body },
         ...(msg.footer ? { footer: { text: msg.footer } } : {}),
         action: {

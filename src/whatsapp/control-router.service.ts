@@ -10,7 +10,15 @@ import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
 import { TakeoverService } from '../conversations/takeover.service';
 import type { InboundJobPayload } from '../queue/inbound-job.types';
+import { parseSlashCommand, type ParsedSlashCommand } from './slash-commands';
 import { WhatsappSenderService } from './whatsapp-sender.service';
+
+/** MVP currency formatter (NGN). */
+function formatNaira(amount: number | string): string {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return String(amount);
+  return `₦${n.toLocaleString('en-NG')}`;
+}
 
 /**
  * Heuristic dispatcher for the verified-owner control surface.
@@ -78,7 +86,59 @@ const SUPPORT_KEYWORDS = [
   'error',
   'broken',
   'not working',
+  // Customer recall — routes to the support agent, which has the grounded
+  // find_customer / get_customer_recall tools.
+  'remember',
+  'recall',
+  'who is',
+  'who was',
+  'which customer',
+  'last customer',
+  'my customers',
+  'customer named',
+  'look up',
+  'lookup',
 ];
+
+// Inbound types we treat as "textual" on the control surface — a tapped list row
+// or reply button arrives as 'interactive' (its label is already in `content`);
+// a template quick-reply arrives as 'button'. Without this the owner-menu taps
+// would hit the non-text fallback and never route.
+const TEXTUAL_TYPES = new Set(['text', 'interactive', 'button']);
+
+// Greeting / "what can I do" openers that should surface the owner capabilities
+// menu instead of being routed straight to stock/support. Kept tight so a
+// specific request ("help with my payout") still routes normally.
+const MENU_TRIGGERS_EXACT = new Set([
+  'hi',
+  'hello',
+  'hey',
+  'yo',
+  'menu',
+  'main menu',
+  'start',
+  'options',
+  'commands',
+  'help',
+  'what can i do',
+  'what can you do',
+  'what do you do',
+  'who are you',
+  'good morning',
+  'good afternoon',
+  'good evening',
+]);
+
+function isOwnerMenuTrigger(message: string): boolean {
+  const t = message.trim().toLowerCase().replace(/[!.?,]+$/g, '').trim();
+  if (!t) return false;
+  if (MENU_TRIGGERS_EXACT.has(t)) return true;
+  // Short greetings like "hi there" / "good morning boss".
+  if (t.length <= 18 && /^(hi|hello|hey|good (morning|afternoon|evening))\b/.test(t)) {
+    return true;
+  }
+  return false;
+}
 
 type OwnerIntent = 'STOCK' | 'SUPPORT' | 'OTHER';
 
@@ -136,7 +196,7 @@ export class ControlRouterService {
     // RESUME_REPLY pre-check: if the owner has any conversation currently
     // awaiting a resume reply, try to interpret this message as one BEFORE
     // sending it through stock/support routing. A matched reply short-circuits.
-    if (data.messageType === 'text') {
+    if (TEXTUAL_TYPES.has(data.messageType)) {
       const hasPending = await this.prisma.conversation.findFirst({
         where: {
           businessId: business.id,
@@ -203,20 +263,26 @@ export class ControlRouterService {
     // restrictions, invalid number, etc.), we don't want to retry or spam.
     await this.redis.set(key, '1', 'EX', 86400);
 
+    const frontendUrl = this.config.get('FRONTEND_URL', { infer: true });
+    const signupUrl = `${frontendUrl}/signup`;
+
     try {
       const ctx = this.sender.getControlContext();
       await this.sender.sendMessageRateLimited(
         ctx.phoneNumberId,
         phone,
         {
-          type: 'text',
+          type: 'cta_url',
           body:
-            'This number is reserved for registered business owners on AgentEmployee. ' +
-            'Visit https://agentemployee.oluwapelumiojutawo.workers.dev to sign up.',
+            "Hi! This WhatsApp number is only for registered AgentEmployee business owners — " +
+            "it looks like you're not signed up on our platform yet. Tap below to create your " +
+            'account and get your own AI sales agent for WhatsApp.',
+          buttonText: 'Sign up',
+          url: signupUrl,
         },
         { ctx, useControl: true },
       );
-      this.logger.log(`[control] sent one-time reply to stranger ${phone}`);
+      this.logger.log(`[control] sent one-time signup link to stranger ${phone}`);
     } catch (err) {
       this.logger.warn(`[control] failed to send stranger reply to ${phone}: ${(err as Error).message}`);
     }
@@ -248,6 +314,149 @@ export class ControlRouterService {
   }
 
   /**
+   * Deterministic owner slash commands. Returns true when it handled + replied
+   * (caller stops), false to fall through to normal keyword routing.
+   */
+  private async handleOwnerSlashCommand(
+    slash: ParsedSlashCommand,
+    businessId: string,
+    senderPhone: string,
+  ): Promise<boolean> {
+    const reply = async (body: string): Promise<void> => {
+      try {
+        const ctx = this.sender.getControlContext();
+        await this.sender.sendMessageRateLimited(
+          ctx.phoneNumberId,
+          senderPhone,
+          { type: 'text', body },
+          { ctx, useControl: true },
+        );
+      } catch (err) {
+        this.logger.warn(
+          `[control] slash reply failed for ${senderPhone}: ${(err as Error).message}`,
+        );
+      }
+    };
+
+    switch (slash.command) {
+      case 'menu':
+      case 'help':
+      case 'start':
+      case 'commands':
+        await this.sendOwnerMenu(businessId, senderPhone);
+        return true;
+
+      case 'stock':
+        await reply(
+          "Sure — tell me the stock change and I'll handle it. For example:\n" +
+            "'sold 3 Air Max 90', 'restock 10 Nike caps', or 'set price of Essentials Hoodie to 35000'.",
+        );
+        return true;
+
+      case 'recall':
+      case 'customer':
+        await reply(
+          "Sure — which customer? Send their name or phone number and I'll pull up what we have on record.",
+        );
+        return true;
+
+      case 'orders':
+      case 'order': {
+        const order = await this.prisma.order.findFirst({
+          where: { businessId },
+          orderBy: { createdAt: 'desc' },
+          include: { items: { select: { productName: true, quantity: true } } },
+        });
+        if (!order) {
+          await reply("No orders yet — once a customer buys, it'll show up here.");
+          return true;
+        }
+        const items = order.items
+          .map((i) => `${i.quantity}× ${i.productName}`)
+          .join(', ');
+        await reply(
+          `Your latest order: ${items} — ${formatNaira(order.totalAmount.toString())}.\n` +
+            `Payment: ${order.paymentStatus.toLowerCase()} · Status: ${order.orderStatus.toLowerCase()}.\n` +
+            `Customer: ${order.customerPhone}.`,
+        );
+        return true;
+      }
+
+      default:
+        return false; // unknown /command → fall through to normal routing
+    }
+  }
+
+  /**
+   * Owner capabilities menu — the owner-side equivalent of the customer welcome
+   * menu. Sends a tappable list of what the owner can do over WhatsApp. Each row
+   * label is chosen so that tapping it (which sends the label back as the next
+   * message) routes correctly through the normal keyword dispatcher.
+   */
+  private async sendOwnerMenu(businessId: string, senderPhone: string): Promise<void> {
+    let firstName = '';
+    try {
+      const biz = await this.prisma.business.findUnique({
+        where: { id: businessId },
+        select: { ownerName: true },
+      });
+      firstName = (biz?.ownerName ?? '').trim().split(/\s+/)[0] ?? '';
+    } catch {
+      // best-effort personalisation only
+    }
+    const header = firstName ? `Hi ${firstName} 👋` : 'Hi 👋';
+
+    try {
+      const ctx = this.sender.getControlContext();
+      await this.sender.sendMessageRateLimited(
+        ctx.phoneNumberId,
+        senderPhone,
+        {
+          type: 'interactive_list',
+          header,
+          body:
+            "Here's what I can help you do — tap an option below, or just type what you need " +
+            '(like "sold 3 Air Max" or "remember 0803…").',
+          buttonText: 'What I can do',
+          footer: 'AgentEmployee',
+          sections: [
+            {
+              rows: [
+                {
+                  id: 'menu:stock',
+                  title: 'Update my stock',
+                  description: 'Add, remove, restock, or change prices',
+                },
+                {
+                  id: 'menu:recall',
+                  title: 'Recall a customer',
+                  description: 'Look up who chatted or bought from you',
+                },
+                {
+                  id: 'menu:orders',
+                  title: 'Orders & payments',
+                  description: 'Your latest order and payout status',
+                },
+                {
+                  id: 'menu:help',
+                  title: 'Get help / support',
+                  description: 'Ask a question or reach a human',
+                },
+              ],
+            },
+          ],
+        },
+        { ctx, useControl: true },
+      );
+      this.logger.log(`[control] sent owner menu to ${senderPhone}`);
+    } catch (err) {
+      this.logger.warn(
+        `[control] failed to send owner menu to ${senderPhone}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /**
    * Verified-owner dispatcher (P6 stock agent + P7 platform support).
    *
    * Disambiguation strategy:
@@ -264,7 +473,7 @@ export class ControlRouterService {
     senderPhone: string,
     data: InboundJobPayload,
   ): Promise<void> {
-    if (data.messageType !== 'text') {
+    if (!TEXTUAL_TYPES.has(data.messageType)) {
       // Mirror the tenant worker's graceful fallback for non-text owner messages.
       try {
         const ctx = this.sender.getControlContext();
@@ -288,6 +497,21 @@ export class ControlRouterService {
 
     const pendingExists =
       (await this.redis.exists(`agent:stock:state:${businessId}`)) > 0;
+
+    // Deterministic slash commands + the capabilities menu — but not while a
+    // stock review is mid-flow (then a bare "/…" or greeting should not derail
+    // the pending CONFIRM/CANCEL). Tapping a menu row sends its label back, which
+    // routes normally (Update my stock → STOCK, Recall a customer → SUPPORT).
+    if (!pendingExists) {
+      const slash = parseSlashCommand(data.content);
+      if (slash && (await this.handleOwnerSlashCommand(slash, businessId, senderPhone))) {
+        return;
+      }
+      if (isOwnerMenuTrigger(data.content)) {
+        await this.sendOwnerMenu(businessId, senderPhone);
+        return;
+      }
+    }
 
     let intent = classifyByKeyword(data.content);
     if (pendingExists) {

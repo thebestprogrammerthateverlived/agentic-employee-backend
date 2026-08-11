@@ -44,6 +44,10 @@ import {
   createGetPaymentStatusTool,
   createGetWhatsappStatusTool,
 } from './tools/account-tools';
+import {
+  createFindCustomerTool,
+  createGetCustomerRecallTool,
+} from './tools/recall-tools';
 import type { ConversationTurn } from './support-agent.service';
 
 export type SupportTopic = 'SUPPORT' | 'OUT_OF_SCOPE' | 'NEEDS_ESCALATION';
@@ -162,6 +166,9 @@ export class SupportAgentGraphService {
       createGetInventoryCountTool(deps, input.businessId),
       createGetLastOrderTool(deps, input.businessId),
       createGetWhatsappStatusTool(deps, input.businessId),
+      // Customer recall (grounded, businessId-bound) — "remember this customer?"
+      createFindCustomerTool(this.prisma, input.businessId),
+      createGetCustomerRecallTool(this.prisma, input.businessId),
       createEscalateToSupportTool(escalationDeps, escalationCtx),
     ];
     const toolsByName: Record<string, StructuredToolInterface> = {};

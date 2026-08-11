@@ -46,6 +46,8 @@ export class ConversationsController {
   ) {
     return this.conversations.getConversation(user.businessId, id, {
       messagesAfter: dto.messagesAfter,
+      messagesBefore: dto.messagesBefore,
+      limit: dto.limit,
     });
   }
 

@@ -50,6 +50,7 @@ export interface InboundMessage {
     | 'button'
     | 'reaction'
     | 'system'
+    | 'order'
     | 'unsupported';
   text?: { body: string };
   image?: MediaPayload;
@@ -60,6 +61,7 @@ export interface InboundMessage {
   location?: { latitude: number; longitude: number; name?: string; address?: string };
   interactive?: InteractiveReply;
   button?: { text: string; payload: string };
+  order?: InboundOrder;
   context?: { from?: string; id?: string };
 }
 
@@ -74,6 +76,27 @@ export interface InteractiveReply {
   type: 'button_reply' | 'list_reply';
   button_reply?: { id: string; title: string };
   list_reply?: { id: string; title: string; description?: string };
+}
+
+// Native WhatsApp cart checkout. When a customer adds catalog products to their
+// in-chat cart and taps "Send", Meta delivers an `order` message describing the
+// cart. There is NO native WhatsApp payment — we re-price from our own DB (our
+// platform is the source of truth) and reply with a Flutterwave checkout link.
+// `product_retailer_id` is the item's `retailer_id` in the linked Meta Commerce
+// catalog (== our Product.metaRetailerId). `item_price` is what the customer saw
+// in the catalog at cart time (informational — we charge our own current price).
+// Ref: developers.facebook.com/.../whatsapp/catalogs/receive-responses (order webhook)
+export interface InboundOrder {
+  catalog_id: string;
+  text?: string; // optional note the customer typed with the cart
+  product_items: InboundOrderItem[];
+}
+
+export interface InboundOrderItem {
+  product_retailer_id: string;
+  quantity: number;
+  item_price: number;
+  currency: string;
 }
 
 export interface MessageStatus {
@@ -99,11 +122,25 @@ export interface OutboundText {
   preview_url?: boolean;
 }
 
+// Plain image message (hosted URL + optional caption). Meta caches the linked
+// asset ~10 min. Used for in-chat product photos.
+// Ref: developers.facebook.com/.../whatsapp/messages/image-messages
+export interface OutboundImage {
+  type: 'image';
+  link: string; // publicly reachable https URL (e.g. Cloudinary)
+  caption?: string; // ≤1024 chars
+}
+
 export interface OutboundInteractiveButtons {
   type: 'interactive_buttons';
   body: string;
   buttons: { id: string; title: string }[]; // ≤3, title ≤20 chars
+  // Text header (mutually exclusive with headerImageUrl — Meta allows ONE header).
   header?: string;
+  // Image header (hosted URL). Turns a buttons message into a "product card":
+  // photo on top, body text + reply buttons below. When set, `header` is ignored.
+  // Ref: developers.facebook.com/.../whatsapp/messages/interactive-reply-buttons-messages
+  headerImageUrl?: string;
   footer?: string;
 }
 
@@ -137,6 +174,7 @@ export interface OutboundTemplate {
 
 export type OutboundMessage =
   | OutboundText
+  | OutboundImage
   | OutboundInteractiveButtons
   | OutboundInteractiveList
   | OutboundCtaUrl

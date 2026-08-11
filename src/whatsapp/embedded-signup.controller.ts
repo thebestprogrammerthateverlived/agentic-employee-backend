@@ -14,6 +14,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { EncryptionService } from '../common/services/encryption.service';
 import { PrismaService } from '../common/services/prisma.service';
+import { RedisService } from '../common/services/redis.service';
+import { CATALOG_DIRTY_SET_KEY } from '../catalog/catalog-dirty';
 import { EmbeddedSignupExchangeDto } from './dto/embedded-signup-exchange.dto';
 import { MetaGraphService } from './meta-graph.service';
 import { WhatsappStatusService } from './whatsapp-status.service';
@@ -56,6 +58,7 @@ export class EmbeddedSignupController {
     private readonly encryption: EncryptionService,
     private readonly meta: MetaGraphService,
     private readonly status: WhatsappStatusService,
+    private readonly redis: RedisService,
   ) {}
 
   @Post('exchange')
@@ -120,6 +123,13 @@ export class EmbeddedSignupController {
 
     // 6. Prime the cache so the dashboard's next poll is instant + accurate.
     await this.status.invalidateCache(businessId);
+
+    // 7. If the seller already has the native cart enabled, flag their catalog
+    //    for a background push so it (re)attaches to this WABA + repopulates —
+    //    it "builds itself" on connect. No-op when native cart is off (checked at
+    //    drain time). Fire-and-forget via the dirty-set (importing CatalogModule
+    //    here would cycle with WhatsappModule).
+    void this.redis.sadd(CATALOG_DIRTY_SET_KEY, businessId).catch(() => {});
 
     this.logger.log(
       `Embedded Signup connected business=${businessId} phone_number_id=${dto.phoneNumberId} waba=${dto.wabaId}`,

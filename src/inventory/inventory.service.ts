@@ -6,7 +6,9 @@ import {
 } from '@nestjs/common';
 
 import { PrismaService } from '../common/services/prisma.service';
+import { RedisService } from '../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { CATALOG_DIRTY_SET_KEY } from '../catalog/catalog-dirty';
 import { NotificationType } from '../notifications/dto/notification-type.enum';
 import type { CreateProductDto } from './dto/create-product.dto';
 import type { UpdateProductDto } from './dto/update-product.dto';
@@ -25,12 +27,27 @@ export class InventoryService {
     // sellers can opt-in to receiving them on WhatsApp too. EmailService stays
     // injected indirectly via NotificationsService's EmailChannel.
     private readonly notifications: NotificationsService,
+    // @Global RedisService — flags this business for a near-real-time push of its
+    // inventory to the seller's Meta catalog (native-cart feature).
+    private readonly redis: RedisService,
   ) {}
 
+  /**
+   * Flag this business so the CatalogSchedulerService pushes its inventory to the
+   * seller's Meta catalog within a few seconds. Meta has no push-back webhook, so
+   * WE own the push. Fire-and-forget (never fails a write) + a no-op unless the
+   * seller has native cart enabled (checked at drain time).
+   */
+  private markCatalogDirty(businessId: string): void {
+    void this.redis.sadd(CATALOG_DIRTY_SET_KEY, businessId).catch(() => {});
+  }
+
   async create(businessId: string, dto: CreateProductDto) {
-    return this.prisma.product.create({
+    const product = await this.prisma.product.create({
       data: { businessId, ...dto },
     });
+    this.markCatalogDirty(businessId);
+    return product;
   }
 
   async findAll(businessId: string, includeInactive = false) {
@@ -73,20 +90,24 @@ export class InventoryService {
       );
     }
 
+    this.markCatalogDirty(businessId);
     return updated;
   }
 
   async remove(businessId: string, productId: string) {
     await this.findOne(businessId, productId);
-    return this.prisma.product.update({
+    const removed = await this.prisma.product.update({
       where: { id: productId },
       data: { isActive: false },
     });
+    this.markCatalogDirty(businessId);
+    return removed;
   }
 
   async bulkCreate(businessId: string, products: CreateProductDto[]) {
     const data = products.map((p) => ({ businessId, ...p }));
     const result = await this.prisma.product.createMany({ data });
+    this.markCatalogDirty(businessId);
     return { created: result.count };
   }
 
@@ -228,6 +249,7 @@ export class InventoryService {
       );
     }
 
+    this.markCatalogDirty(businessId);
     return { applied };
   }
 
@@ -354,6 +376,7 @@ export class InventoryService {
       deleted.push(...productIds);
     });
 
+    this.markCatalogDirty(businessId);
     return { deleted, blockedIds: [], mismatchedIds: [] };
   }
 
@@ -457,6 +480,7 @@ export class InventoryService {
       );
     }
 
+    this.markCatalogDirty(businessId);
     return { updated: productIds.length, mismatchedIds: [] };
   }
 

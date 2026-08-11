@@ -9,13 +9,22 @@ interface ListConversationsOptions {
 
 interface GetConversationOptions {
   // If present, return only messages created after the message with this id
-  // (lightweight polling for the open thread).
+  // (lightweight polling for the open thread — always ascending, no window cap).
   messagesAfter?: string;
+  // If present, return the page of messages created immediately BEFORE this
+  // message id (infinite scroll up). Ignored when `messagesAfter` is set.
+  messagesBefore?: string;
+  // Page size for the newest-window / older-page loads (default 30, max 100).
+  limit?: number;
 }
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
-const DEFAULT_MESSAGE_PAGE = 200;
+// Message window sizes. The thread view loads the newest slice first (fast
+// render) and pages older messages in on scroll-up, rather than shipping the
+// whole transcript.
+const DEFAULT_MESSAGE_LIMIT = 30;
+const MAX_MESSAGE_LIMIT = 100;
 
 /**
  * Dashboard-facing read model for conversations + their messages. Writes (new
@@ -84,31 +93,63 @@ export class ConversationsService {
       throw new NotFoundException('Conversation not found');
     }
 
-    // Polling cursor: if provided, restrict to messages strictly after the
-    // referenced one. We resolve to a timestamp first because string-cmp on
-    // cuids isn't ordering-friendly.
-    let createdAtCursor: Date | null = null;
+    const limit = Math.min(
+      MAX_MESSAGE_LIMIT,
+      Math.max(1, opts.limit ?? DEFAULT_MESSAGE_LIMIT),
+    );
+
+    // --- Newer-message polling (append new turns to an open thread) ---
+    // We resolve cursor ids to a timestamp because cuid string-cmp isn't
+    // ordering-friendly. A stale/cross-thread cursor is treated as absent.
     if (opts.messagesAfter) {
-      const cursorMsg = await this.prisma.message.findUnique({
-        where: { id: opts.messagesAfter },
-        select: { conversationId: true, createdAt: true },
+      const afterCursor = await this.resolveCursor(
+        opts.messagesAfter,
+        conversationId,
+      );
+      const messages = await this.prisma.message.findMany({
+        where: {
+          conversationId,
+          ...(afterCursor ? { createdAt: { gt: afterCursor } } : {}),
+        },
+        orderBy: { createdAt: 'asc' },
       });
-      // Belt + braces: a stale or cross-thread cursor is treated as "give me
-      // everything" — better than throwing in the middle of a chat poll.
-      if (cursorMsg && cursorMsg.conversationId === conversationId) {
-        createdAtCursor = cursorMsg.createdAt;
-      }
+      return { ...conversation, messages, hasMoreOlder: false };
     }
 
-    const messages = await this.prisma.message.findMany({
+    // --- Windowed load: newest slice by default, older page on scroll-up ---
+    // Fetch `limit + 1` newest-first so we can tell the client whether more
+    // older messages exist, then flip to ascending for display.
+    const beforeCursor = opts.messagesBefore
+      ? await this.resolveCursor(opts.messagesBefore, conversationId)
+      : null;
+
+    const windowDesc = await this.prisma.message.findMany({
       where: {
         conversationId,
-        ...(createdAtCursor ? { createdAt: { gt: createdAtCursor } } : {}),
+        ...(beforeCursor ? { createdAt: { lt: beforeCursor } } : {}),
       },
-      orderBy: { createdAt: 'asc' },
-      ...(createdAtCursor ? {} : { take: DEFAULT_MESSAGE_PAGE }),
+      orderBy: { createdAt: 'desc' },
+      take: limit + 1,
     });
 
-    return { ...conversation, messages };
+    const hasMoreOlder = windowDesc.length > limit;
+    const messages = windowDesc.slice(0, limit).reverse(); // oldest → newest
+
+    return { ...conversation, messages, hasMoreOlder };
+  }
+
+  /** Resolve a message-id cursor to its createdAt, but only if it belongs to
+   *  this conversation (defence against stale / cross-thread cursors). */
+  private async resolveCursor(
+    messageId: string,
+    conversationId: string,
+  ): Promise<Date | null> {
+    const cursorMsg = await this.prisma.message.findUnique({
+      where: { id: messageId },
+      select: { conversationId: true, createdAt: true },
+    });
+    return cursorMsg && cursorMsg.conversationId === conversationId
+      ? cursorMsg.createdAt
+      : null;
   }
 }

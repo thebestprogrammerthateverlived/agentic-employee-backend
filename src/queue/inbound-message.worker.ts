@@ -9,8 +9,15 @@ import { ControlRouterService } from '../whatsapp/control-router.service';
 import { ConversationWindowService } from '../whatsapp/conversation-window.service';
 import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
 import { AgentOrchestratorService } from '../agent/agent-orchestrator.service';
+import {
+  describeRichMessage,
+  richMessageImageUrl,
+  richMessageType,
+} from '../agent/tools/presentation.tool';
 import { BULLMQ_CONNECTION, INBOUND_QUEUE_NAME } from './constants';
 import { InboundMessageQueue } from './inbound-message.queue';
+import { OrderCheckoutQueue } from './order-checkout.queue';
+import { ORDER_ACK_TEXT } from '../catalog/checkout-state';
 import type { InboundJobPayload } from './inbound-job.types';
 
 // All three of these services come from modules QueueModule imports via
@@ -44,6 +51,8 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
     private readonly agentOrchestrator: AgentOrchestratorService,
     // Same-module provider — used to drain the debounce buffer (improvement #5).
     private readonly inboundQueue: InboundMessageQueue,
+    // Same-module provider — enqueues the native-cart checkout after the ack.
+    private readonly orderCheckout: OrderCheckoutQueue,
     // Marks the 24h customer-service window open on every inbound (WhatsappModule).
     private readonly window: ConversationWindowService,
   ) {}
@@ -114,9 +123,64 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
     // template (see OutboundNotificationService). Any inbound type counts.
     await this.window.markOpen(businessId, customerPhone);
 
+    const ctx = await this.sender.getTenantContext(businessId);
+
+    // Native cart checkout (order webhook) — ack instantly (ack-first), then drive
+    // the checkout in the background (OrderCheckoutWorker: JIT catalog pull →
+    // price → confirmation card). Skips the typing indicator + the unsupported-
+    // type fallback below.
+    if (messageType === 'order') {
+      if (data.order?.items?.length) {
+        await this.sender.sendMessageRateLimited(
+          ctx.phoneNumberId,
+          customerPhone,
+          { type: 'text', body: ORDER_ACK_TEXT },
+          { ctx, businessId },
+        );
+        await this.prisma.message.create({
+          data: {
+            conversationId,
+            role: 'ASSISTANT',
+            content: ORDER_ACK_TEXT,
+            messageType: 'text',
+          },
+        });
+        await this.orderCheckout.enqueue({
+          businessId,
+          customerPhone,
+          conversationId,
+          order: data.order,
+        });
+      } else {
+        this.logger.warn(`[tenant ${businessId}] order webhook with no items — ignoring`);
+      }
+      return;
+    }
+
+    // Typing indicator (also marks the customer's message read → two blue ticks)
+    // while the agent thinks. Fire-and-forget; auto-dismisses on our reply or 25s.
+    // Meta guidance: only show it if we're actually going to respond — so skip it
+    // when the conversation is paused for owner takeover (the owner replies, not
+    // the AI), which would otherwise leave a misleading "typing…" bubble.
+    if (
+      messageType === 'text' ||
+      messageType === 'interactive' ||
+      messageType === 'button'
+    ) {
+      const conv = await this.prisma.conversation.findUnique({
+        where: { id: conversationId },
+        select: { agentPaused: true },
+      });
+      if (!conv?.agentPaused) {
+        void this.sender.sendTypingIndicator(
+          ctx,
+          data.whatsappMessageId ?? data.messageId,
+        );
+      }
+    }
+
     // Unsupported message types get a graceful fallback
     if (messageType !== 'text' && messageType !== 'interactive' && messageType !== 'button') {
-      const ctx = await this.sender.getTenantContext(businessId);
       await this.sender.sendMessageRateLimited(
         ctx.phoneNumberId,
         customerPhone,
@@ -157,22 +221,63 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
 
     const result = await this.agentOrchestrator.processMessage({
       businessId,
+      // This worker only ever drains the WhatsApp inbound queue. The web widget
+      // calls the orchestrator directly (synchronously, for streaming) rather
+      // than going through BullMQ, so this stays hard-coded.
+      channel: 'WHATSAPP',
+      customerRef: customerPhone,
       customerPhone,
       conversationId,
       messageContent: content,
       messageType,
     });
 
-    // Paused-conversation handoff: orchestrator returns empty text when the
-    // takeover gate fires (queued + silent). Don't write/send a fake reply.
-    if (!result.responseText) {
+    const richMessages = result.richMessages ?? [];
+
+    // Paused / silenced handoff: orchestrator returns empty text AND no rich
+    // messages when the takeover or breach gate fires. Don't write/send a reply.
+    if (!result.responseText && richMessages.length === 0) {
       this.logger.debug(
         `[tenant ${businessId}] paused — skipping assistant message persistence/send`,
       );
       return;
     }
 
-    // Save assistant response to DB
+    // Rich reply path — the agent answered with a product card / tappable menu /
+    // image (its own body carries the message, so we do NOT also send the text).
+    // One rich message per turn maps to the existing single send and dodges the
+    // 1-msg/6s pair cooldown; if more than one was queued we send the first and
+    // log the rest (rare — the prompt asks for one rich message per reply).
+    if (richMessages.length > 0) {
+      if (richMessages.length > 1) {
+        this.logger.warn(
+          `[tenant ${businessId}] agent queued ${richMessages.length} rich messages; ` +
+            `sending the first, dropping ${richMessages.length - 1}`,
+        );
+      }
+      const rich = richMessages[0];
+      const imageUrl = richMessageImageUrl(rich);
+      await this.prisma.message.create({
+        data: {
+          conversationId,
+          role: 'ASSISTANT',
+          content: describeRichMessage(rich),
+          messageType: richMessageType(rich),
+          attachments: (imageUrl
+            ? [{ url: imageUrl, mime: 'image/*' }]
+            : []) as object,
+        },
+      });
+      await this.sender.sendMessageRateLimited(
+        ctx.phoneNumberId,
+        customerPhone,
+        rich,
+        { ctx, businessId },
+      );
+      return;
+    }
+
+    // Plain-text reply.
     await this.prisma.message.create({
       data: {
         conversationId,
@@ -181,9 +286,6 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
         messageType: result.responseType,
       },
     });
-
-    // Send reply via WhatsApp
-    const ctx = await this.sender.getTenantContext(businessId);
     await this.sender.sendMessageRateLimited(
       ctx.phoneNumberId,
       customerPhone,

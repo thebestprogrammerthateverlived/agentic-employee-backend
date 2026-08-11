@@ -40,28 +40,50 @@ export function createInventorySearchTool(source: InventorySource, businessId: s
 
 export function createListProductsTool(source: InventorySource, businessId: string) {
   return tool(
-    async () => {
-      const products = await source.listAll(businessId);
-      if (products.length === 0) {
+    async ({ category }) => {
+      const all = await source.listAll(businessId);
+      if (all.length === 0) {
         return JSON.stringify({ found: false, message: 'The catalogue is empty right now.' });
+      }
+      const filtered = category
+        ? all.filter((p) => {
+            const c = (p.category ?? '').toLowerCase();
+            const q = category.toLowerCase();
+            return c === q || c.includes(q) || q.includes(c);
+          })
+        : all;
+      if (filtered.length === 0) {
+        const categories = await source.getCategories(businessId);
+        return JSON.stringify({
+          found: false,
+          message: `No products found in "${category}".`,
+          availableCategories: categories,
+        });
       }
       return JSON.stringify({
         found: true,
-        count: products.length,
-        products: products.map((p) => ({
+        count: filtered.length, // total matched — tell the customer if you show fewer
+        category: category ?? null,
+        products: filtered.map((p) => ({
           id: p.id,
           name: p.name,
           price: p.price,
           stockCount: p.stockCount,
           category: p.category,
+          hasImage: !!p.imageUrl, // which products can be shown with a photo card
         })),
       });
     },
     {
       name: 'list_products',
       description:
-        'List the store catalogue (in-stock first, then cheapest first). Use for broad questions like "what do you have", "what is the cheapest", "show me your shoes", or to compare prices — cases where check_inventory has no specific term to search. Takes no arguments.',
-      schema: z.object({}),
+        'List the store catalogue (in-stock first, then cheapest first). Pass a `category` (e.g. "Footwear") to list only that category — use this right after the customer taps or names a category. Omit `category` for the whole catalogue. Use for broad questions like "what do you have", "show me your shoes", or "what is the cheapest" — cases where check_inventory has no specific term. Returns `count` (total matched, so you can tell the customer if there are more than you show) and `hasImage` per product.',
+      schema: z.object({
+        category: z
+          .string()
+          .optional()
+          .describe('Optional category filter, e.g. "Footwear". Omit for the whole catalogue.'),
+      }),
     },
   );
 }

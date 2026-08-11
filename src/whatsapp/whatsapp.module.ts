@@ -5,6 +5,7 @@ import { AuthModule } from '../auth/auth.module';
 import { ConversationsModule } from '../conversations/conversations.module';
 import { QueueModule } from '../queue';
 import { ControlRouterService } from './control-router.service';
+import { ConversationalComponentsService } from './conversational-components.service';
 import { ConversationWindowService } from './conversation-window.service';
 import { EmbeddedSignupController } from './embedded-signup.controller';
 import { OutboundNotificationService } from './outbound-notification.service';
@@ -54,6 +55,7 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     WebhookHealthService,
     ConversationWindowService,
     OutboundNotificationService,
+    ConversationalComponentsService,
   ],
   // Other modules can reuse the Meta wrapper / templates service / events
   // recorder without re-importing the controllers.

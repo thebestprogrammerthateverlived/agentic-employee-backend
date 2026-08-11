@@ -10,6 +10,7 @@ import { TenantModule } from './tenant/tenant.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
 import { OnboardingModule } from './onboarding/onboarding.module';
 import { InventoryModule } from './inventory/inventory.module';
+import { CatalogModule } from './catalog/catalog.module';
 import { PaymentModule } from './payment/payment.module';
 import { OrdersModule } from './orders/orders.module';
 import { ConversationsModule } from './conversations/conversations.module';
@@ -18,6 +19,8 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { ReceiptsModule } from './receipts/receipts.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { PublicModule } from './public/public.module';
+import { AdminModule } from './admin/admin.module';
+import { ReengagementModule } from './reengagement/reengagement.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -36,6 +39,7 @@ import { HealthController } from './health.controller';
     OnboardingModule,
     InventoryModule,
     PaymentModule,
+    CatalogModule,
     OrdersModule,
     ConversationsModule,
     ShippingModule,
@@ -43,6 +47,8 @@ import { HealthController } from './health.controller';
     ReceiptsModule,
     RefundsModule,
     PublicModule,
+    AdminModule,
+    ReengagementModule,
   ],
   controllers: [HealthController],
 })

@@ -20,31 +20,50 @@ function formatNaira(n: number | string): string {
   return `₦${Number(n).toLocaleString('en-NG')}`;
 }
 
+// Shipping handoff: the seller arranges delivery themselves, so the paid-order
+// notification is their fulfilment packet — it must carry a clear SHIP TO block
+// (items + customer contact + delivery address), and flag loudly when there's
+// no address so they know to follow up before sending anything.
+function orderShort(orderId: string): string {
+  return orderId.slice(-6).toUpperCase();
+}
+
 export const orderPaidTemplate = {
   email(p: OrderPaidPayload): { subject: string; body: string } {
+    const address = p.deliveryAddress?.trim();
+    const shipTo = address
+      ? `Address: ${address}`
+      : `Address: ⚠️ NOT PROVIDED — contact the customer to arrange delivery.`;
     return {
-      subject: `New paid order at ${p.businessName ?? 'your store'} — ${formatNaira(p.amount)}`,
+      subject: `🚚 New paid order to fulfil at ${p.businessName ?? 'your store'} — ${formatNaira(p.amount)}`,
       body:
         `Hi ${p.ownerName ?? 'there'},\n\n` +
-        `You have a new paid order — time to pack it:\n\n` +
-        (p.itemsText ? `${p.itemsText}\n\n` : '') +
-        `Total: ${formatNaira(p.amount)}\n` +
+        `You've got a new paid order — here's everything you need to send it out:\n\n` +
+        `ITEMS\n` +
+        (p.itemsText ? `${p.itemsText}\n` : '- (no items on record)\n') +
+        `Total paid: ${formatNaira(p.amount)}\n\n` +
+        `SHIP TO\n` +
         `Customer: ${p.customerName ?? 'Unknown'} (${p.customerPhone ?? 'no phone'})\n` +
-        `Delivery address: ${p.deliveryAddress ?? '— not provided —'}\n` +
-        `Order ID: ${p.orderId}\n\n` +
+        `${shipTo}\n\n` +
+        `Order ID: ${p.orderId}\n` +
         (p.dashboardUrl
-          ? `View order: ${p.dashboardUrl}\n` +
-            `Receipt: download or email it to the customer from that order page.\n\n`
-          : `Receipt: download or email it to the customer from the order page in your dashboard.\n\n`) +
+          ? `View order / receipt: ${p.dashboardUrl}\n\n`
+          : `Download or email the receipt from the order page in your dashboard.\n\n`) +
         `Funds settle to your bank account automatically via Flutterwave (you keep 95%).`,
     };
   },
   whatsapp(p: OrderPaidPayload): { body: string } {
+    const address = p.deliveryAddress?.trim();
+    const shipLine = address
+      ? `📍 Deliver to: ${address}`
+      : `⚠️ No delivery address on file — contact the customer to arrange delivery.`;
     return {
       body:
-        `New paid order — ${formatNaira(p.amount)}\n` +
-        `Customer: ${p.customerName ?? 'Unknown'}\n` +
-        `Order: ${p.orderId.slice(-6).toUpperCase()}`,
+        `🚚 New paid order to fulfil — ${formatNaira(p.amount)}\n\n` +
+        (p.itemsText ? `${p.itemsText}\n\n` : '') +
+        `Customer: ${p.customerName ?? 'Unknown'} (${p.customerPhone ?? 'no phone'})\n` +
+        `${shipLine}\n\n` +
+        `Order #${orderShort(p.orderId)} — money settles to your bank automatically (you keep 95%).`,
     };
   },
 };

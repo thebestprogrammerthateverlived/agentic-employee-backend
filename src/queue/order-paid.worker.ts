@@ -149,11 +149,16 @@ export class OrderPaidWorker implements OnModuleInit, OnModuleDestroy {
       .join('\n');
     const orderShort = order.id.slice(-6).toUpperCase();
     const total = formatNaira(Number(order.totalAmount));
+    const address = order.deliveryAddress?.trim();
+    const deliverLine = address
+      ? `📍 Delivering to: ${address}\n\n` +
+        `${order.business.businessName} will arrange delivery and keep you posted. 🚚`
+      : `${order.business.businessName} will be in touch about delivery. 🚚`;
     const body =
       `✅ Payment received! Order #${orderShort}\n\n` +
       `${lines}\n\n` +
       `Total: ${total}\n\n` +
-      `We'll let you know once it ships.`;
+      deliverLine;
 
     // Payment webhooks can land hours after the customer's last message — i.e.
     // outside the 24h window. The window-aware sender uses free-form text when

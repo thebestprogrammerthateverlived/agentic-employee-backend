@@ -20,7 +20,17 @@ export class RedisService extends Redis implements OnModuleInit, OnModuleDestroy
   }
 
   async onModuleInit(): Promise<void> {
-    await this.connect();
+    // With lazyConnect the client starts in status 'wait' and connects on the
+    // first command OR an explicit connect(). If some other provider's init hook
+    // already issued a command (status → 'connecting'/'ready'), calling connect()
+    // again throws "Redis is already connecting/connected" and crashes boot — so
+    // only connect from the idle state, and tolerate the connect race.
+    if (this.status !== 'wait') return;
+    try {
+      await this.connect();
+    } catch (err) {
+      if (!/already connect/i.test((err as Error).message)) throw err;
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

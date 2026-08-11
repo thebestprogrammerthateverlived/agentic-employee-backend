@@ -22,6 +22,15 @@ import {
 import { createUpdateCustomerEmailTool } from './tools/customer-info.tool';
 import { createGetCustomerOrdersTool } from './tools/customer-orders.tool';
 import {
+  createPresentationCollector,
+  createShowCategoryMenuTool,
+  createShowChoicesTool,
+  createShowProductCardTool,
+  createShowProductMenuTool,
+  sanitizeAssistantMarkupForLlm,
+  stripRichMarkupFromText,
+} from './tools/presentation.tool';
+import {
   createCreatePaymentLinkTool,
   createVerifyPaymentTool,
 } from './tools/payment.tool';
@@ -42,6 +51,7 @@ import {
   type BreachVerdict,
 } from './security/prompt-guardrails.service';
 import type { AgentState } from './agent-state';
+import type { OutboundMessage } from '../whatsapp/types/webhook-payload.types';
 
 // Customer asks for a human. Regex is intentionally generous — better to over-
 // trigger and pause one extra conversation than miss the explicit ask.
@@ -90,6 +100,13 @@ export class AgentGraphService {
     responseType: AgentState['responseType'];
     /** Set when a tool call was blocked AND counted as a breach this turn. */
     breach?: BreachVerdict;
+    /**
+     * Rich WhatsApp messages (product cards, tappable menus, images) the agent
+     * chose to emit this turn via the presentation tools. When present the
+     * worker sends these INSTEAD of the plain-text reply (the card/menu carries
+     * its own body). Empty for a normal text turn.
+     */
+    richMessages?: OutboundMessage[];
   }> {
     // Pre-LLM HUMAN_REQUEST intercept. Pause the agent + respond once that the
     // owner is taking over. Saves a Gemini call on every "let me talk to a real
@@ -187,6 +204,19 @@ export class AgentGraphService {
       }),
     );
 
+    // Presentation tools — let the agent send tappable menus + product photos
+    // instead of a plain-text wall. Each pushes a rich OutboundMessage into this
+    // per-turn collector; we read it after the graph run and the worker sends it
+    // in place of the text reply. Card/menu content is resolved from the real
+    // catalogue (grounding), so the LLM can't invent prices or images.
+    const presentation = createPresentationCollector();
+    tools.push(
+      createShowCategoryMenuTool(this.inventorySource, state.businessId, presentation),
+      createShowProductMenuTool(this.inventorySource, state.businessId, presentation),
+      createShowProductCardTool(this.inventorySource, state.businessId, presentation),
+      createShowChoicesTool(presentation),
+    );
+
     const toolsByName: Record<string, StructuredToolInterface> = {};
     for (const t of tools) toolsByName[t.name] = t;
 
@@ -212,7 +242,9 @@ export class AgentGraphService {
             this.guardrails.sanitizeCustomerMessage(m.content, state.customerPhone),
           );
         case 'assistant':
-          return new AIMessage(m.content);
+          // Strip transcript markup ([menu:…]/[photo]/[buttons:…]) so the model
+          // doesn't imitate it and type a fake menu instead of calling the tool.
+          return new AIMessage(sanitizeAssistantMarkupForLlm(m.content));
         case 'system':
           return new SystemMessage(m.content);
         default:
@@ -323,12 +355,17 @@ export class AgentGraphService {
     this.meterGraphUsage(result.messages, state.businessId, 'agent');
 
     const lastMsg = result.messages[result.messages.length - 1];
-    let responseText = this.extractText(lastMsg.content);
+    // Strip any transcript markup the model may have typed (belt-and-suspenders
+    // with the history sanitiser + prompt rule) so the customer never sees it.
+    let responseText = stripRichMarkupFromText(this.extractText(lastMsg.content));
+    const richMessages = presentation.messages;
 
-    // Gemini can return an AIMessage with empty/array content (e.g. a turn that
-    // only emitted a tool call, or an empty parts array). Never surface raw JSON
-    // like "[]" to the customer — log the raw shape for diagnosis and fall back.
-    if (!responseText.trim()) {
+    // Empty final text is EXPECTED when the agent chose to answer with a rich
+    // message (product card / tappable menu) — the presentation tool instructs
+    // it to keep the text reply empty so the customer doesn't get a duplicate.
+    // Only fall back to the "didn't catch that" line when there is genuinely
+    // nothing to send (no text AND no rich message).
+    if (!responseText.trim() && richMessages.length === 0) {
       const aiMsg = lastMsg as AIMessage;
       this.logger.warn(
         `Empty agent text for ${state.customerPhone}; content=${JSON.stringify(lastMsg.content)?.slice(0, 200)} tool_calls=${JSON.stringify(aiMsg.tool_calls ?? [])?.slice(0, 200)}`,
@@ -337,9 +374,12 @@ export class AgentGraphService {
         "Sorry, I didn't quite catch that — could you tell me again which item and how many you'd like?";
     }
 
-    this.logger.debug(`Agent response for ${state.customerPhone}: ${responseText.slice(0, 100)}...`);
+    this.logger.debug(
+      `Agent response for ${state.customerPhone}: ${responseText.slice(0, 100)}...` +
+        (richMessages.length ? ` [+${richMessages.length} rich message(s)]` : ''),
+    );
 
-    return { responseText, responseType: 'text', breach: toolBreach };
+    return { responseText, responseType: 'text', breach: toolBreach, richMessages };
   }
 
   /**

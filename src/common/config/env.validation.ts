@@ -80,6 +80,7 @@ class EnvironmentVariables {
   @IsOptional() @IsString() PLATFORM_OPERATOR_PHONE?: string;
 
   @IsOptional() @IsString() FRONTEND_URL?: string;
+  @IsOptional() @IsString() ADMIN_FRONTEND_URL?: string;
 
   @IsOptional() @IsIn(['lax', 'strict', 'none'])
   COOKIE_SAMESITE?: 'lax' | 'strict' | 'none';
@@ -189,6 +190,7 @@ export function validateEnv(
     EMAIL_SMTP_PASS: blankToUndefined(config.EMAIL_SMTP_PASS),
     META_API_VERSION: config.META_API_VERSION ?? 'v25.0',
     FRONTEND_URL: config.FRONTEND_URL ?? 'http://localhost:3001',
+    ADMIN_FRONTEND_URL: blankToUndefined(config.ADMIN_FRONTEND_URL),
     COOKIE_SAMESITE: config.COOKIE_SAMESITE ?? 'lax',
     // Default Secure on in production, off in dev (no HTTPS on localhost).
     COOKIE_SECURE: parseBoolean(

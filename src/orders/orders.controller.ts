@@ -21,6 +21,7 @@ import {
   UpdateOrderStatusDto,
 } from './dto/update-order-status.dto';
 import { OrdersService } from './orders.service';
+import { CustomerNotifyQueue } from '../queue/customer-notify.queue';
 import { RefundsService } from '../refunds/refunds.service';
 import { RefundType } from '../refunds/dto/create-refund.dto';
 
@@ -31,6 +32,8 @@ export class OrdersController {
     private readonly orders: OrdersService,
     // @Global RefundsModule — direct injection without module import.
     private readonly refunds: RefundsService,
+    // Re-engagement: tell the customer in-chat when the owner cancels their order.
+    private readonly customerNotify: CustomerNotifyQueue,
   ) {}
 
   @Get()
@@ -92,6 +95,19 @@ export class OrdersController {
       id,
       UpdateableOrderStatus.CANCELLED,
     );
+
+    // Let the customer know in-chat (the AI "responds accordingly"). Best-effort,
+    // window-gated (skipped if the 24h window has closed — the owner handles it).
+    await this.customerNotify.enqueue({
+      businessId: user.businessId,
+      customerPhone: order.customerPhone,
+      conversationId: order.conversationId,
+      text:
+        `Hi! Your order has been cancelled — no problem at all. 🙂 ` +
+        `If you change your mind or want to order something else, just let me know here and I'll be happy to help!`,
+      requireOpenWindow: true,
+      kind: 'cancel',
+    });
 
     if (order.paymentStatus === 'PAID') {
       const refund = await this.refunds.createManualByOwner(

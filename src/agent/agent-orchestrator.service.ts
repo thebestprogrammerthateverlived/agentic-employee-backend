@@ -16,6 +16,39 @@ import { AgentGraphService } from './agent-graph.service';
 import { PromptGuardrailsService } from './security/prompt-guardrails.service';
 import type { AgentState } from './agent-state';
 import { createInitialState } from './agent-state';
+import type { ConversationChannel } from '../generated/prisma/enums';
+import type { OutboundMessage } from '../whatsapp/types/webhook-payload.types';
+import {
+  buildCategoryMenuMessage,
+  buildProductMenuMessage,
+  richMemoryNote,
+} from './tools/presentation.tool';
+import {
+  parseSlashCommand,
+  type ParsedSlashCommand,
+} from '../whatsapp/slash-commands';
+import { PaymentService } from '../payment/payment.service';
+import {
+  buildConfirmationCard,
+  CHECKOUT_TTL_SECONDS,
+  classifyCheckoutReply,
+  formatMoney,
+  pendingCheckoutKey,
+  type PendingCheckout,
+} from '../catalog/checkout-state';
+
+/** MVP currency formatter (NGN) — mirrors formatNaira used elsewhere. */
+function formatNaira(amount: number | string): string {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return String(amount);
+  return `₦${n.toLocaleString('en-NG')}`;
+}
+
+interface SlashResult {
+  responseText: string;
+  responseType: AgentState['responseType'];
+  richMessages?: OutboundMessage[];
+}
 
 const STATE_TTL = 86400; // 24 hours
 
@@ -46,16 +79,35 @@ export class AgentOrchestratorService {
     // NotificationsService comes from the @Global() NotificationsModule — used
     // to alert the owner once when a customer is silenced for persistent abuse.
     private readonly notifications: NotificationsService,
+    // PaymentModule is @Global — inject the service without importing the module
+    // (same pattern AgentGraphService uses for the payment tools). Turns a
+    // confirmed native-cart checkout into a Flutterwave split payment link.
+    private readonly payment: PaymentService,
   ) {}
 
   async processMessage(params: {
     businessId: string;
+    /**
+     * Surface this turn arrived on. Required rather than defaulted to WHATSAPP:
+     * a silently-defaulted channel would key web conversations into the WhatsApp
+     * namespace and cross two customers' state together.
+     */
+    channel: ConversationChannel;
+    /** Channel-neutral identity — phone for WHATSAPP, visitor/user id for WEB. */
+    customerRef: string;
+    /** WhatsApp-only. Phone-shaped tools (payment, orders, refunds) need it. */
     customerPhone: string;
     conversationId: string;
     messageContent: string;
     messageType: string;
-  }): Promise<{ responseText: string; responseType: AgentState['responseType'] }> {
-    const { businessId, customerPhone, conversationId, messageContent, messageType } = params;
+  }): Promise<{
+    responseText: string;
+    responseType: AgentState['responseType'];
+    /** Rich WhatsApp messages (cards/menus/images) to send instead of plain text. */
+    richMessages?: OutboundMessage[];
+  }> {
+    const { businessId, channel, customerRef, customerPhone, conversationId, messageContent, messageType } =
+      params;
 
     const business = await this.prisma.business.findUniqueOrThrow({
       where: { id: businessId },
@@ -91,6 +143,17 @@ export class AgentOrchestratorService {
       return { responseText: '', responseType: 'text' };
     }
 
+    // Native-cart checkout follow-up — if a confirmation/address step is pending
+    // for this customer, handle it deterministically (before the LLM): capture the
+    // delivery address, or turn "Confirm & pay" into a Flutterwave payment link.
+    const pendingReply = await this.handlePendingCheckout({
+      businessId,
+      customerPhone,
+      conversationId,
+      messageContent,
+    });
+    if (pendingReply) return pendingReply;
+
     // Breach escalation (improvement #4) — count detected prompt-injection /
     // secret-probe attempts per customer. After WARN → one final warning;
     // after STOP → go silent for the cooldown AND alert the owner once.
@@ -120,13 +183,54 @@ export class AgentOrchestratorService {
       return { responseText: '', responseType: 'text' };
     }
 
+    // Deterministic slash commands (/menu, /track, /pay, /help, /human) — handled
+    // before the LLM so they're instant and predictable. Unknown commands fall
+    // through to the normal agent.
+    const slash = parseSlashCommand(messageContent);
+    if (slash) {
+      const handled = await this.handleCustomerSlashCommand(slash, {
+        businessId,
+        customerPhone,
+        conversationId,
+        businessName: business.businessName,
+      });
+      if (handled) return handled;
+    }
+
     const categories = await this.inventorySource.getCategories(businessId);
 
-    let state = await this.loadState(businessId, customerPhone);
+    // Deterministic category browse: when the customer's message is exactly a
+    // category name (they tapped a category row, or typed "Footwear"), show that
+    // category's products as a REAL tappable menu — don't rely on the LLM to call
+    // show_product_menu (Haiku sometimes types the list as text instead). This
+    // makes the core browse path reliable.
+    const catMatch = categories.find(
+      (c) => c.trim().toLowerCase() === messageContent.trim().toLowerCase(),
+    );
+    if (catMatch) {
+      const all = await this.inventorySource.listAll(businessId);
+      const inCat = all.filter(
+        (p) => (p.category ?? '').toLowerCase() === catMatch.toLowerCase(),
+      );
+      const menu = buildProductMenuMessage(inCat, {
+        intro: `Here's our ${catMatch.toLowerCase()} — tap one to see it 👇`,
+        footer:
+          inCat.length > 10
+            ? `Showing 10 of ${inCat.length} — ask for a brand or budget`
+            : undefined,
+      });
+      if (menu) {
+        return { responseText: '', responseType: 'text', richMessages: [menu] };
+      }
+    }
+
+    let state = await this.loadState(businessId, channel, customerRef);
 
     if (!state) {
       state = createInitialState({
         businessId,
+        channel,
+        customerRef,
         customerPhone,
         conversationId,
         currentMessage: messageContent,
@@ -153,6 +257,12 @@ export class AgentOrchestratorService {
     } else {
       state.currentMessage = messageContent;
       state.messageType = messageType;
+      // Re-assert identity on the warm path. Redis state predating the channel
+      // refactor can't be read back (the key format changed), but a state written
+      // by an older running instance mid-deploy could still land here without
+      // these fields — and an undefined channel would break rendering downstream.
+      state.channel = channel;
+      state.customerRef = customerRef;
       state.productCategories = categories;
       state.businessName = business.businessName;
       state.aiTone = business.aiTone;
@@ -193,13 +303,26 @@ export class AgentOrchestratorService {
       }
       state.responseText = responseText;
       state.responseType = 'text';
-      await this.saveState(businessId, customerPhone, state);
+      await this.saveState(businessId, channel, customerRef, state);
       return { responseText, responseType: 'text' };
     }
 
-    // Update state with the new exchange
+    // Update state with the new exchange. Record what the customer ACTUALLY saw
+    // into the agent's own memory so the next turn knows (and doesn't re-list
+    // options it already showed). The worker sends the first rich message when
+    // present (dropping any trailing text), so memory mirrors exactly that.
+    const richMessages = result.richMessages ?? [];
+    // Itemless note (no product names) so the model has nothing to copy — it was
+    // parroting the described menu back as text. The DB still gets the full
+    // markup via the worker (describeRichMessage) for the owner's chat view.
+    const assistantMemory =
+      richMessages.length > 0
+        ? richMemoryNote(richMessages[0])
+        : result.responseText;
     state.messages.push({ role: 'user', content: messageContent });
-    state.messages.push({ role: 'assistant', content: result.responseText });
+    if (assistantMemory) {
+      state.messages.push({ role: 'assistant', content: assistantMemory });
+    }
     state.responseText = result.responseText;
     state.responseType = result.responseType;
 
@@ -208,9 +331,265 @@ export class AgentOrchestratorService {
       state.messages = state.messages.slice(-20);
     }
 
-    await this.saveState(businessId, customerPhone, state);
+    await this.saveState(businessId, channel, customerRef, state);
 
-    return { responseText: result.responseText, responseType: result.responseType };
+    return {
+      responseText: result.responseText,
+      responseType: result.responseType,
+      richMessages,
+    };
+  }
+
+  /**
+   * Native-cart checkout follow-up. Reads the Redis pending-checkout state set by
+   * the OrderCheckoutWorker and handles the customer's reply deterministically
+   * (before the LLM): AWAITING_ADDRESS captures the delivery address then shows
+   * the confirmation card; AWAITING_CONFIRM turns "Confirm & pay" into a payment
+   * link or "Keep shopping" into a graceful exit. Returns null (fall through to
+   * the agent) when there's no pending checkout or the customer asked something
+   * unrelated while a card is up.
+   */
+  private async handlePendingCheckout(params: {
+    businessId: string;
+    customerPhone: string;
+    conversationId: string;
+    messageContent: string;
+  }): Promise<SlashResult | null> {
+    const { businessId, customerPhone, messageContent } = params;
+    const key = pendingCheckoutKey(businessId, customerPhone);
+    const raw = await this.redis.get(key);
+    if (!raw) return null;
+
+    let pending: PendingCheckout;
+    try {
+      pending = JSON.parse(raw) as PendingCheckout;
+    } catch {
+      await this.redis.del(key);
+      return null;
+    }
+
+    const kind = classifyCheckoutReply(messageContent);
+
+    if (pending.stage === 'AWAITING_ADDRESS') {
+      if (kind === 'cancel') {
+        await this.redis.del(key);
+        return {
+          responseText:
+            "No problem — I've held your cart. Send it again whenever you're ready, or ask me anything! 🛍️",
+          responseType: 'text',
+        };
+      }
+      const address = messageContent.trim();
+      if (address.length < 5) {
+        return {
+          responseText:
+            'Please reply with your full delivery address (street, area, city) so we can deliver your order.',
+          responseType: 'text',
+        };
+      }
+      pending.deliveryAddress = address;
+      pending.stage = 'AWAITING_CONFIRM';
+      await this.redis.set(key, JSON.stringify(pending), 'EX', CHECKOUT_TTL_SECONDS);
+      return {
+        responseText: '',
+        responseType: 'text',
+        richMessages: [buildConfirmationCard(pending)],
+      };
+    }
+
+    // AWAITING_CONFIRM
+    if (kind === 'confirm') {
+      return this.confirmCheckout(businessId, customerPhone, key, pending);
+    }
+    if (kind === 'cancel') {
+      await this.redis.del(key);
+      return {
+        responseText:
+          "Okay! Your cart's saved — keep browsing and send it again whenever you're ready. 🛍️",
+        responseType: 'text',
+      };
+    }
+    // 'other' — let the normal agent answer the customer's question; keep the
+    // pending card active so they can still tap Confirm & pay.
+    return null;
+  }
+
+  /** Turn a confirmed pending checkout into a Flutterwave split payment link. */
+  private async confirmCheckout(
+    businessId: string,
+    customerPhone: string,
+    key: string,
+    pending: PendingCheckout,
+  ): Promise<SlashResult> {
+    try {
+      const result = await this.payment.createOrderPaymentLink({
+        businessId,
+        conversationId: pending.conversationId,
+        customerPhone,
+        customerName: pending.customerName,
+        deliveryAddress: pending.deliveryAddress,
+        items: pending.items.map((it) => ({
+          productId: it.productId,
+          quantity: it.quantity,
+        })),
+      });
+      await this.redis.del(key);
+      const total = formatMoney(pending.subtotal, pending.currency);
+      return {
+        responseText: '',
+        responseType: 'text',
+        richMessages: [
+          {
+            type: 'cta_url',
+            body: `Perfect! Here's your secure payment link for *${total}*. Tap below to pay — your order is confirmed the moment payment completes. 🔒`,
+            buttonText: 'Pay now',
+            url: result.checkoutUrl,
+          },
+        ],
+      };
+    } catch (err) {
+      this.logger.error(
+        `[checkout ${businessId}] payment link failed: ${(err as Error).message}`,
+      );
+      return {
+        responseText:
+          "Sorry — I couldn't create your payment link just now. Please try again in a moment, or type /human to reach the owner.",
+        responseType: 'text',
+      };
+    }
+  }
+
+  /**
+   * Deterministic handling of customer slash commands. Returns the reply to send
+   * (bypassing the LLM) for a known command, or null to fall through to the
+   * agent. All lookups are grounded (real orders / categories) — no invention.
+   */
+  private async handleCustomerSlashCommand(
+    slash: ParsedSlashCommand,
+    ctx: {
+      businessId: string;
+      customerPhone: string;
+      conversationId: string;
+      businessName: string;
+    },
+  ): Promise<SlashResult | null> {
+    const { businessId, customerPhone, conversationId, businessName } = ctx;
+    switch (slash.command) {
+      case 'menu':
+      case 'start':
+      case 'browse':
+      case 'products': {
+        const categories = await this.inventorySource.getCategories(businessId);
+        const msg = buildCategoryMenuMessage(
+          categories,
+          `Welcome to ${businessName}! What are you shopping for? 🛍️`,
+        );
+        if (!msg) {
+          return {
+            responseText: `Welcome to ${businessName}! Tell me what you're looking for and I'll help you find it.`,
+            responseType: 'text',
+          };
+        }
+        return { responseText: '', responseType: 'text', richMessages: [msg] };
+      }
+
+      case 'track':
+      case 'order':
+      case 'orders': {
+        const order = await this.prisma.order.findFirst({
+          where: { businessId, customerPhone },
+          orderBy: { createdAt: 'desc' },
+          include: { items: { select: { productName: true, quantity: true } } },
+        });
+        if (!order) {
+          return {
+            responseText:
+              "You don't have any orders with us yet. Type /menu to start shopping!",
+            responseType: 'text',
+          };
+        }
+        const items = order.items
+          .map((i) => `${i.quantity}× ${i.productName}`)
+          .join(', ');
+        return {
+          responseText:
+            `Your latest order: ${items} — ${formatNaira(order.totalAmount.toString())}.\n` +
+            `Payment: ${order.paymentStatus.toLowerCase()} · Status: ${order.orderStatus.toLowerCase()}.`,
+          responseType: 'text',
+        };
+      }
+
+      case 'pay':
+      case 'payment': {
+        const order = await this.prisma.order.findFirst({
+          where: { businessId, customerPhone, paymentStatus: 'PENDING' },
+          orderBy: { createdAt: 'desc' },
+          include: {
+            items: { select: { productName: true, quantity: true } },
+            payment: { select: { checkoutUrl: true } },
+          },
+        });
+        if (!order?.payment?.checkoutUrl) {
+          return {
+            responseText:
+              "You don't have a pending payment right now. Type /menu to shop, and I'll set up checkout when you're ready.",
+            responseType: 'text',
+          };
+        }
+        const items = order.items
+          .map((i) => `${i.quantity}× ${i.productName}`)
+          .join(', ');
+        return {
+          responseText:
+            `Here's your payment link for ${items} (${formatNaira(order.totalAmount.toString())}):\n` +
+            `${order.payment.checkoutUrl}\n\nTap it to pay, then let me know and I'll confirm your order.`,
+          responseType: 'text',
+        };
+      }
+
+      case 'human':
+      case 'agent':
+      case 'person':
+      case 'staff':
+      case 'support': {
+        try {
+          await this.takeover.pauseConversation(
+            conversationId,
+            'HUMAN_REQUEST',
+            'Customer used /human slash command',
+          );
+        } catch (err) {
+          this.logger.warn(
+            `slash /human pause failed for ${conversationId}: ${(err as Error).message}`,
+          );
+        }
+        return {
+          responseText: `I've let ${businessName} know you'd like to talk to a person — they'll jump in shortly. Anything else in the meantime?`,
+          responseType: 'text',
+        };
+      }
+
+      case 'help':
+      case 'commands': {
+        return {
+          responseText: [
+            "Here's what I can do:",
+            '/menu — browse what we sell',
+            '/track — check your order',
+            '/pay — get your payment link',
+            '/human — talk to a person',
+            '',
+            "Or just tell me what you're looking for!",
+          ].join('\n'),
+          responseType: 'text',
+        };
+      }
+
+      default:
+        // Unknown command → let the normal agent handle it (the customer may
+        // have typed their own "/…" text).
+        return null;
+    }
   }
 
   /**
@@ -243,12 +622,28 @@ export class AgentOrchestratorService {
     }
   }
 
-  private stateKey(businessId: string, customerPhone: string): string {
-    return `agent:${businessId}:${customerPhone}`;
+  /**
+   * Redis key for a conversation's agent state.
+   *
+   * The channel segment is what stops a web visitor whose id happens to look
+   * like a phone number from colliding with a real WhatsApp customer.
+   *
+   * NOTE: this format changed when the web channel was added (it used to be
+   * `agent:{businessId}:{phone}`). Old keys are simply not found, and
+   * `processMessage` reconstructs state from Postgres on a miss — so the only
+   * effect of the cutover is one turn of rebuilt context for anyone mid-chat.
+   * Nothing is lost. Old keys expire on their own 24h TTL.
+   */
+  private stateKey(businessId: string, channel: ConversationChannel, customerRef: string): string {
+    return `agent:${businessId}:${channel}:${customerRef}`;
   }
 
-  private async loadState(businessId: string, customerPhone: string): Promise<AgentState | null> {
-    const key = this.stateKey(businessId, customerPhone);
+  private async loadState(
+    businessId: string,
+    channel: ConversationChannel,
+    customerRef: string,
+  ): Promise<AgentState | null> {
+    const key = this.stateKey(businessId, channel, customerRef);
     const raw = await this.redis.get(key);
     if (!raw) return null;
     try {
@@ -259,8 +654,13 @@ export class AgentOrchestratorService {
     }
   }
 
-  private async saveState(businessId: string, customerPhone: string, state: AgentState): Promise<void> {
-    const key = this.stateKey(businessId, customerPhone);
+  private async saveState(
+    businessId: string,
+    channel: ConversationChannel,
+    customerRef: string,
+    state: AgentState,
+  ): Promise<void> {
+    const key = this.stateKey(businessId, channel, customerRef);
     await this.redis.set(key, JSON.stringify(state), 'EX', STATE_TTL);
   }
 }

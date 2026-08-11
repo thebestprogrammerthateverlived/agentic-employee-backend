@@ -5,8 +5,27 @@ export interface CartItem {
   quantity: number;
 }
 
+import type { ConversationChannel } from '../generated/prisma/enums';
+
 export interface AgentState {
   businessId: string;
+  /** Surface this turn arrived on. Drives state keying and reply rendering. */
+  channel: ConversationChannel;
+  /**
+   * Channel-neutral customer identity — the phone for WHATSAPP, a signed
+   * visitor/user id for WEB. Use this for anything identity-shaped (state keys,
+   * rate limiting, abuse counters) so it keeps working on non-phone channels.
+   */
+  customerRef: string;
+  /**
+   * WhatsApp-only. Still required today because every live channel is WhatsApp
+   * and the payment/order/refund tools need a real phone number.
+   *
+   * When the web widget lands (phase 2) this becomes optional, and making it
+   * optional is deliberately left until then: flipping it to `string | undefined`
+   * makes the compiler enumerate every tool that assumed a phone exists, which is
+   * exactly the review we want at that point rather than now.
+   */
   customerPhone: string;
   customerName?: string;
   conversationId: string;
@@ -32,7 +51,7 @@ export interface AgentState {
 }
 
 export function createInitialState(
-  partial: Pick<AgentState, 'businessId' | 'customerPhone' | 'conversationId' | 'currentMessage' | 'messageType' | 'businessName' | 'aiTone'> &
+  partial: Pick<AgentState, 'businessId' | 'channel' | 'customerRef' | 'customerPhone' | 'conversationId' | 'currentMessage' | 'messageType' | 'businessName' | 'aiTone'> &
     Partial<AgentState>,
 ): AgentState {
   return {

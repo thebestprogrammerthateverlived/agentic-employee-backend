@@ -257,11 +257,24 @@ export class WhatsappWebhookController {
 
     // Idempotent insert (curveball #2). The unique index on
     // Message.whatsappMessageId enforces dedup; we catch P2002 and stop.
+    // Identity is (business, channel, ref). On this surface the ref IS the phone,
+    // so WhatsApp behaviour is unchanged — but the row now carries the channel
+    // explicitly instead of the phone column implying it.
     const conversation = await this.prisma.conversation.upsert({
       where: {
-        businessId_customerPhone: { businessId, customerPhone },
+        businessId_channel_customerRef: {
+          businessId,
+          channel: 'WHATSAPP',
+          customerRef: customerPhone,
+        },
       },
-      create: { businessId, customerPhone, lastCustomerMessageAt: new Date() },
+      create: {
+        businessId,
+        channel: 'WHATSAPP',
+        customerRef: customerPhone,
+        customerPhone,
+        lastCustomerMessageAt: new Date(),
+      },
       update: { lastCustomerMessageAt: new Date() },
       select: { id: true },
     });
@@ -321,6 +334,35 @@ export class WhatsappWebhookController {
           `Attach image to refund failed for conv=${conversation.id}: ${(err as Error).message}`,
         );
       }
+    }
+
+    // Native cart checkout (order webhook) — a discrete commercial event. Never
+    // coalesce a cart with surrounding chatter: enqueue IMMEDIATELY (not
+    // debounced) and carry the structured order on the job so the worker drives
+    // checkout ack-first (see the order branch in inbound-message.worker). The
+    // catalog-enabled gate is enforced downstream at checkout.
+    if (msg.type === 'order' && msg.order) {
+      await this.inboundQueue.enqueue({
+        surface: 'tenant',
+        businessId,
+        customerPhone,
+        conversationId: conversation.id,
+        messageId: msg.id,
+        whatsappMessageId: msg.id,
+        messageType: 'order',
+        content: this.contentFor(msg),
+        order: {
+          catalogId: msg.order.catalog_id,
+          note: msg.order.text,
+          items: (msg.order.product_items ?? []).map((it) => ({
+            productRetailerId: it.product_retailer_id,
+            quantity: it.quantity,
+            itemPrice: it.item_price,
+            currency: it.currency,
+          })),
+        },
+      });
+      return;
     }
 
     // Improvement #5 — debounce: buffer this message and (re)schedule a single
@@ -437,6 +479,10 @@ export class WhatsappWebhookController {
       );
     }
     if (msg.type === 'button') return msg.button?.text ?? '';
+    if (msg.type === 'order') {
+      const n = msg.order?.product_items?.length ?? 0;
+      return `[order] cart with ${n} item${n === 1 ? '' : 's'}`;
+    }
     return `[${msg.type}]`;
   }
 }

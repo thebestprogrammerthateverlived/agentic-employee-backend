@@ -9,6 +9,8 @@ import { ConversationResumePingQueue } from './conversation-resume-ping.queue';
 import { ConversationResumePingWorker } from './conversation-resume-ping.worker';
 import { InboundMessageQueue } from './inbound-message.queue';
 import { InboundMessageWorker } from './inbound-message.worker';
+import { CustomerNotifyQueue } from './customer-notify.queue';
+import { OrderCheckoutQueue } from './order-checkout.queue';
 import { OrderPaidQueue } from './order-paid.queue';
 import { OrderPaidWorker } from './order-paid.worker';
 import { WhatsappSendRetryQueue } from './whatsapp-send-retry.queue';
@@ -35,6 +37,8 @@ import { WhatsappSendRetryWorker } from './whatsapp-send-retry.worker';
     InboundMessageWorker,
     OrderPaidQueue,
     OrderPaidWorker,
+    OrderCheckoutQueue,
+    CustomerNotifyQueue,
     WhatsappSendRetryQueue,
     WhatsappSendRetryWorker,
     ConversationResumePingQueue,
@@ -48,6 +52,8 @@ import { WhatsappSendRetryWorker } from './whatsapp-send-retry.worker';
     BULLMQ_CONNECTION,
     InboundMessageQueue,
     OrderPaidQueue,
+    OrderCheckoutQueue,
+    CustomerNotifyQueue,
     WhatsappSendRetryQueue,
     ConversationResumePingQueue,
   ],
