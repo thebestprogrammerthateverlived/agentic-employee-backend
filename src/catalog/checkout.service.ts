@@ -3,7 +3,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
 import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
-import { describeRichMessage, richMessageType } from '../agent/tools/presentation.tool';
+import {
+  describeRichMessage,
+  renderForWhatsapp,
+  richMessageType,
+} from '../agent/replies/whatsapp-renderer';
 import type { OutboundMessage } from '../whatsapp/types/webhook-payload.types';
 import { currencyForCountry } from './catalog-mapper';
 import { CatalogSyncService } from './catalog-sync.service';
@@ -136,7 +140,11 @@ export class CheckoutService {
       CHECKOUT_TTL_SECONDS,
     );
 
-    const message = needsAddress ? buildAddressPrompt(pending) : buildConfirmationCard(pending);
+    // Native cart is a WhatsApp-only flow, so this service renders for WhatsApp
+    // at the point of sending rather than threading a neutral reply anywhere.
+    const message = needsAddress
+      ? buildAddressPrompt(pending)
+      : renderForWhatsapp(buildConfirmationCard(pending));
     await this.send(ctx, businessId, customerPhone, conversationId, message);
   }
 

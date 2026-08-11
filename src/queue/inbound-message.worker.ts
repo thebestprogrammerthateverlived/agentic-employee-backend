@@ -11,9 +11,10 @@ import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
 import { AgentOrchestratorService } from '../agent/agent-orchestrator.service';
 import {
   describeRichMessage,
+  renderForWhatsapp,
   richMessageImageUrl,
   richMessageType,
-} from '../agent/tools/presentation.tool';
+} from '../agent/replies/whatsapp-renderer';
 import { BULLMQ_CONNECTION, INBOUND_QUEUE_NAME } from './constants';
 import { InboundMessageQueue } from './inbound-message.queue';
 import { OrderCheckoutQueue } from './order-checkout.queue';
@@ -255,7 +256,10 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
             `sending the first, dropping ${richMessages.length - 1}`,
         );
       }
-      const rich = richMessages[0];
+      // The sending edge: neutral reply in, WhatsApp payload out. Everything
+      // below this line — transcript text, message type, attachment — describes
+      // what was ACTUALLY sent, so it all works off the rendered payload.
+      const rich = renderForWhatsapp(richMessages[0]);
       const imageUrl = richMessageImageUrl(rich);
       await this.prisma.message.create({
         data: {

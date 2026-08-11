@@ -4,8 +4,8 @@
 // reply — address / Confirm & pay / Keep shopping) can use them without a module
 // dependency between agent/ and catalog/.
 
+import type { AgentReplyCard } from '../agent/replies/agent-reply.types';
 import type {
-  OutboundInteractiveButtons,
   OutboundMessage,
   OutboundText,
 } from '../whatsapp/types/webhook-payload.types';
@@ -61,8 +61,14 @@ export function orderSummaryLines(pending: PendingCheckout): string {
     .join('\n');
 }
 
-/** The confirmation card: order summary + Confirm & pay / Keep shopping buttons. */
-export function buildConfirmationCard(pending: PendingCheckout): OutboundInteractiveButtons {
+/**
+ * The confirmation card: order summary + Confirm & pay / Keep shopping buttons.
+ *
+ * Returns a channel-neutral AgentReply because it flows back through the
+ * orchestrator, which no longer speaks Meta. Callers that send it directly
+ * render it first (see CheckoutService).
+ */
+export function buildConfirmationCard(pending: PendingCheckout): AgentReplyCard {
   const total = formatMoney(pending.subtotal, pending.currency);
   const addr = pending.deliveryAddress ? `\n\n📍 Delivering to: ${pending.deliveryAddress}` : '';
   const body =
@@ -70,13 +76,16 @@ export function buildConfirmationCard(pending: PendingCheckout): OutboundInterac
     `\n\nReady to pay?`;
   const single = pending.items.length === 1 ? pending.items[0] : undefined;
   return {
-    type: 'interactive_buttons',
-    body: body.slice(0, 1024),
+    type: 'card',
+    // Header text for channels that can't show the photo; when there's exactly
+    // one item its own image carries the card instead.
+    title: single?.name ?? 'Your order',
+    body,
     buttons: [
       { id: CONFIRM_BUTTON_ID, title: CONFIRM_TITLE },
       { id: CANCEL_BUTTON_ID, title: CANCEL_TITLE },
     ],
-    ...(single?.imageUrl ? { headerImageUrl: single.imageUrl } : {}),
+    ...(single?.imageUrl ? { imageUrl: single.imageUrl } : {}),
   };
 }
 

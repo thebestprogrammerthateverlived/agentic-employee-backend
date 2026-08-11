@@ -17,11 +17,11 @@ import { PromptGuardrailsService } from './security/prompt-guardrails.service';
 import type { AgentState } from './agent-state';
 import { createInitialState } from './agent-state';
 import type { ConversationChannel } from '../generated/prisma/enums';
-import type { OutboundMessage } from '../whatsapp/types/webhook-payload.types';
+import type { AgentReply } from './replies/agent-reply.types';
+import { richMemoryNote } from './replies/agent-reply.types';
 import {
   buildCategoryMenuMessage,
   buildProductMenuMessage,
-  richMemoryNote,
 } from './tools/presentation.tool';
 import {
   parseSlashCommand,
@@ -47,7 +47,7 @@ function formatNaira(amount: number | string): string {
 interface SlashResult {
   responseText: string;
   responseType: AgentState['responseType'];
-  richMessages?: OutboundMessage[];
+  richMessages?: AgentReply[];
 }
 
 const STATE_TTL = 86400; // 24 hours
@@ -103,8 +103,9 @@ export class AgentOrchestratorService {
   }): Promise<{
     responseText: string;
     responseType: AgentState['responseType'];
-    /** Rich WhatsApp messages (cards/menus/images) to send instead of plain text. */
-    richMessages?: OutboundMessage[];
+    /** Rich replies (cards/menus/images) to send instead of plain text. The
+     * sending edge renders these for whichever channel this turn is on. */
+    richMessages?: AgentReply[];
   }> {
     const { businessId, channel, customerRef, customerPhone, conversationId, messageContent, messageType } =
       params;
@@ -440,7 +441,7 @@ export class AgentOrchestratorService {
         responseType: 'text',
         richMessages: [
           {
-            type: 'cta_url',
+            type: 'link',
             body: `Perfect! Here's your secure payment link for *${total}*. Tap below to pay — your order is confirmed the moment payment completes. 🔒`,
             buttonText: 'Pay now',
             url: result.checkoutUrl,

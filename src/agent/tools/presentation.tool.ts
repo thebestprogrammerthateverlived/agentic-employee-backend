@@ -2,32 +2,40 @@ import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 
 import type { InventorySource } from '../../inventory/interfaces/inventory-source.interface';
-import type { OutboundMessage } from '../../whatsapp/types/webhook-payload.types';
+import {
+  NOTE_MENU,
+  NOTE_OPTIONS,
+  slugId,
+  type AgentReply,
+  type AgentReplyChoices,
+  type AgentReplyMenu,
+} from '../replies/agent-reply.types';
 
 /**
- * Per-turn outbox. Presentation tools push the rich WhatsApp message they build
- * here; AgentGraphService reads it after the graph run and hands it to the
- * orchestrator → inbound worker, which sends it in place of the plain-text
- * reply. Kept transient (one instance per agent turn) — not persisted in state.
+ * Per-turn outbox. Presentation tools push the rich reply they build here;
+ * AgentGraphService reads it after the graph run and hands it to the
+ * orchestrator → inbound worker, which renders it for the channel and sends it
+ * in place of the plain-text reply. Kept transient (one instance per agent
+ * turn) — not persisted in state.
+ *
+ * These are channel-neutral {@link AgentReply} values, NOT WhatsApp payloads:
+ * this file deliberately knows nothing about Meta. Character limits and the
+ * buttons-vs-list decision live in the per-channel renderers.
  */
 export interface PresentationCollector {
-  messages: OutboundMessage[];
+  messages: AgentReply[];
 }
 
 export function createPresentationCollector(): PresentationCollector {
   return { messages: [] };
 }
 
-// ---- Meta interactive-message limits (v25.0) -------------------------------
-// Reply buttons: ≤3, title ≤20. List: ≤10 rows total, row title ≤24,
-// row description ≤72, section title ≤24, action button ≤20. Bodies ≤1024.
-const BTN_TITLE_MAX = 20;
-const ROW_TITLE_MAX = 24;
-const ROW_DESC_MAX = 72;
-const LIST_BUTTON_MAX = 20;
-const FOOTER_MAX = 60;
-const BODY_MAX = 1024;
-const ID_MAX = 200;
+/**
+ * How many items a tool will hand to a menu. Not a rendering limit (the
+ * renderers enforce their own) — it bounds what we tell the model it showed, so
+ * its follow-up text matches what the customer actually sees on the narrowest
+ * channel.
+ */
 const MAX_ROWS = 10;
 
 // MVP currency: NGN. Mirrors formatNaira in the notification templates and the
@@ -35,19 +43,6 @@ const MAX_ROWS = 10;
 function formatNaira(amount: number): string {
   if (!Number.isFinite(amount)) return String(amount);
   return `₦${amount.toLocaleString('en-NG')}`;
-}
-
-function truncate(s: string, max: number): string {
-  const t = (s ?? '').trim();
-  return t.length <= max ? t : `${t.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
-}
-
-function slugId(prefix: string, label: string): string {
-  const slug = (label ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return `${prefix}:${slug || 'x'}`.slice(0, ID_MAX);
 }
 
 interface ResolvedProduct {
@@ -97,62 +92,6 @@ function isHttpUrl(url: string | null): url is string {
 }
 
 /**
- * Human-readable one-liner for a rich outbound message. Used to (a) record what
- * the agent showed into its own conversation memory, and (b) persist a readable
- * transcript on Message.content so the owner's chat screen shows something
- * meaningful (not a blank) for a card/menu/image reply.
- */
-export function describeRichMessage(msg: OutboundMessage): string {
-  switch (msg.type) {
-    case 'image':
-      return `[photo]${msg.caption ? ` ${msg.caption}` : ''}`;
-    case 'interactive_buttons': {
-      const labels = msg.buttons.map((b) => b.title).join(' · ');
-      const photo = msg.headerImageUrl ? '[photo] ' : '';
-      return `${photo}${msg.body}\n[buttons: ${labels}]`;
-    }
-    case 'interactive_list': {
-      const rows = msg.sections
-        .flatMap((s) => s.rows)
-        .map((r) => r.title)
-        .join(' · ');
-      return `${msg.body}\n[menu: ${rows}]`;
-    }
-    case 'cta_url':
-      return `${msg.body}\n[${msg.buttonText}: ${msg.url}]`;
-    case 'text':
-      return msg.body;
-    default:
-      return '[message]';
-  }
-}
-
-// ITEMLESS notes for the agent's OWN prior rich turns. They contain NO product
-// names on purpose: the model was imitating any list-shaped text it saw in its
-// history (first `[menu: A · B]`, then the earlier note that still listed items),
-// typing a fake menu instead of calling the tool. With no items to copy, there's
-// nothing to parrot — and stripRichMarkupFromText removes these exact strings if
-// the model still echoes one.
-const NOTE_MENU = '(a product menu was shown to the customer here)';
-const NOTE_OPTIONS = '(tappable options were shown to the customer here)';
-const NOTE_CARD = '(a product photo card was shown to the customer here)';
-const NOTE_PHOTO = '(a product photo was sent to the customer here)';
-
-/** Itemless memory note for a rich message the agent just sent (for LLM history). */
-export function richMemoryNote(msg: OutboundMessage): string {
-  switch (msg.type) {
-    case 'image':
-      return NOTE_PHOTO;
-    case 'interactive_buttons':
-      return msg.headerImageUrl ? NOTE_CARD : NOTE_OPTIONS;
-    case 'interactive_list':
-      return NOTE_MENU;
-    default:
-      return '';
-  }
-}
-
-/**
  * Rewrite the transcript markup (`[menu: …]`, `[photo]`, `[buttons: …]`) that
  * describeRichMessage stores on Message.content into ITEMLESS past-tense notes,
  * for feeding the agent's OWN prior turns back as memory (covers cold DB loads).
@@ -193,31 +132,6 @@ export function stripRichMarkupFromText(text: string): string {
     .trim();
 }
 
-/** WhatsApp/DB messageType tag for a rich outbound message (text|image|buttons|list). */
-export function richMessageType(msg: OutboundMessage): string {
-  switch (msg.type) {
-    case 'image':
-      return 'image';
-    case 'interactive_buttons':
-      return 'buttons';
-    case 'interactive_list':
-      return 'list';
-    case 'cta_url':
-      return 'cta_url';
-    default:
-      return 'text';
-  }
-}
-
-/** The image URL a rich message carries (for Message.attachments), if any. */
-export function richMessageImageUrl(msg: OutboundMessage): string | null {
-  if (msg.type === 'image') return msg.link;
-  if (msg.type === 'interactive_buttons' && msg.headerImageUrl) {
-    return msg.headerImageUrl;
-  }
-  return null;
-}
-
 /**
  * show_product_menu — a tappable LIST of several products. Each row shows the
  * product name (title) + price/description (description); tapping a row sends
@@ -230,28 +144,31 @@ export function richMessageImageUrl(msg: OutboundMessage): string | null {
  * path in the orchestrator. Returns null when there are no products.
  */
 export function buildProductMenuMessage(
-  products: Array<{ id: string; name: string; price: number; description?: string | null }>,
+  products: Array<{
+    id: string;
+    name: string;
+    price: number;
+    description?: string | null;
+    imageUrl?: string | null;
+  }>,
   opts: { intro?: string; footer?: string; buttonText?: string } = {},
-): OutboundMessage | null {
-  const rows = products.slice(0, MAX_ROWS);
-  if (rows.length === 0) return null;
+): AgentReplyMenu | null {
+  if (products.length === 0) return null;
   return {
-    type: 'interactive_list',
-    body: truncate(opts.intro || 'Here are a few options — tap one to see it:', BODY_MAX),
-    buttonText: truncate(opts.buttonText || 'View products', LIST_BUTTON_MAX),
-    ...(opts.footer ? { footer: truncate(opts.footer, FOOTER_MAX) } : {}),
-    sections: [
-      {
-        rows: rows.map((p) => ({
-          id: slugId('prod', p.id),
-          title: truncate(p.name, ROW_TITLE_MAX),
-          description: truncate(
-            p.description ? `${formatNaira(p.price)} · ${p.description}` : formatNaira(p.price),
-            ROW_DESC_MAX,
-          ),
-        })),
-      },
-    ],
+    type: 'menu',
+    body: opts.intro || 'Here are a few options — tap one to see it:',
+    buttonText: opts.buttonText || 'View products',
+    ...(opts.footer ? { footer: opts.footer } : {}),
+    // Deliberately NOT trimmed to ten here. WhatsApp's renderer caps its own
+    // list; the web widget can scroll and shows the lot.
+    items: products.map((p) => ({
+      id: slugId('prod', p.id),
+      title: p.name,
+      subtitle: p.description
+        ? `${formatNaira(p.price)} · ${p.description}`
+        : formatNaira(p.price),
+      ...(p.imageUrl ? { imageUrl: p.imageUrl } : {}),
+    })),
   };
 }
 
@@ -326,34 +243,19 @@ export function createShowProductMenuTool(
 export function buildCategoryMenuMessage(
   categories: string[],
   intro: string,
-): OutboundMessage | null {
+): AgentReplyChoices | null {
   const cats = categories
     .filter((c) => !!c && c.trim().length > 0)
     .slice(0, MAX_ROWS);
   if (cats.length === 0) return null;
-  const body = truncate(intro || 'What are you shopping for today?', BODY_MAX);
-  if (cats.length <= 3) {
-    return {
-      type: 'interactive_buttons',
-      body,
-      buttons: cats.map((c) => ({
-        id: slugId('cat', c),
-        title: truncate(c, BTN_TITLE_MAX),
-      })),
-    };
-  }
+  // Categories are `choices`, not a `menu`: picking a department is a decision,
+  // and on WhatsApp a short list of them should stay as tappable buttons rather
+  // than hide behind a "Browse" control. The renderer makes that call.
   return {
-    type: 'interactive_list',
-    body,
+    type: 'choices',
+    body: intro || 'What are you shopping for today?',
     buttonText: 'Browse',
-    sections: [
-      {
-        rows: cats.map((c) => ({
-          id: slugId('cat', c),
-          title: truncate(c, ROW_TITLE_MAX),
-        })),
-      },
-    ],
+    items: cats.map((c) => ({ id: slugId('cat', c), title: c })),
   };
 }
 
@@ -416,14 +318,15 @@ export function createShowProductCardTool(
       else if (product.description) bodyLines.push(product.description);
 
       collector.messages.push({
-        type: 'interactive_buttons',
-        body: truncate(bodyLines.join('\n'), BODY_MAX),
-        ...(isHttpUrl(product.imageUrl)
-          ? { headerImageUrl: product.imageUrl }
-          : { header: truncate(product.name, 60) }),
+        type: 'card',
+        title: product.name,
+        body: bodyLines.join('\n'),
+        // Only a real http(s) URL — a channel asked to fetch a bad link either
+        // errors or silently drops the whole message.
+        ...(isHttpUrl(product.imageUrl) ? { imageUrl: product.imageUrl } : {}),
         buttons: [
-          { id: slugId('buy', product.id), title: truncate('Buy now', BTN_TITLE_MAX) },
-          { id: 'browse-more', title: truncate('See other items', BTN_TITLE_MAX) },
+          { id: slugId('buy', product.id), title: 'Buy now' },
+          { id: 'browse-more', title: 'See other items' },
         ],
       });
       return `Shown a product card for "${product.name}" (${formatNaira(
@@ -467,30 +370,17 @@ export function createShowChoicesTool(collector: PresentationCollector) {
       if (opts.length < 2) {
         return 'Need at least 2 non-empty choices to show buttons — reply in plain text instead.';
       }
-      if (opts.length <= 3) {
-        collector.messages.push({
-          type: 'interactive_buttons',
-          body: truncate(question || 'Please choose:', BODY_MAX),
-          buttons: opts.map((label) => ({
-            id: slugId('choice', label),
-            title: truncate(label, BTN_TITLE_MAX),
-          })),
-        });
-      } else {
-        collector.messages.push({
-          type: 'interactive_list',
-          body: truncate(question || 'Please choose:', BODY_MAX),
-          buttonText: 'Choose',
-          sections: [
-            {
-              rows: opts.map((label) => ({
-                id: slugId('choice', label),
-                title: truncate(label, ROW_TITLE_MAX),
-              })),
-            },
-          ],
-        });
-      }
+      // One shape regardless of how many options there are — whether these end
+      // up as buttons or a scrollable list is the channel renderer's decision.
+      collector.messages.push({
+        type: 'choices',
+        body: question || 'Please choose:',
+        buttonText: 'Choose',
+        items: opts.map((label) => ({
+          id: slugId('choice', label),
+          title: label,
+        })),
+      });
       return `Shown ${opts.length} tappable choices: ${opts.join(
         ', ',
       )}. The customer sees them now — keep your text reply empty or a single short line.`;

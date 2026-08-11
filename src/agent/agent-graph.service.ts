@@ -51,7 +51,7 @@ import {
   type BreachVerdict,
 } from './security/prompt-guardrails.service';
 import type { AgentState } from './agent-state';
-import type { OutboundMessage } from '../whatsapp/types/webhook-payload.types';
+import type { AgentReply } from './replies/agent-reply.types';
 
 // Customer asks for a human. Regex is intentionally generous — better to over-
 // trigger and pause one extra conversation than miss the explicit ask.
@@ -101,12 +101,13 @@ export class AgentGraphService {
     /** Set when a tool call was blocked AND counted as a breach this turn. */
     breach?: BreachVerdict;
     /**
-     * Rich WhatsApp messages (product cards, tappable menus, images) the agent
-     * chose to emit this turn via the presentation tools. When present the
-     * worker sends these INSTEAD of the plain-text reply (the card/menu carries
-     * its own body). Empty for a normal text turn.
+     * Rich replies (product cards, tappable menus, images) the agent chose to
+     * emit this turn via the presentation tools. Channel-neutral — the sending
+     * edge renders them for WhatsApp or the web. When present the worker sends
+     * these INSTEAD of the plain-text reply (the card/menu carries its own
+     * body). Empty for a normal text turn.
      */
-    richMessages?: OutboundMessage[];
+    richMessages?: AgentReply[];
   }> {
     // Pre-LLM HUMAN_REQUEST intercept. Pause the agent + respond once that the
     // owner is taking over. Saves a Gemini call on every "let me talk to a real
@@ -205,7 +206,7 @@ export class AgentGraphService {
     );
 
     // Presentation tools — let the agent send tappable menus + product photos
-    // instead of a plain-text wall. Each pushes a rich OutboundMessage into this
+    // instead of a plain-text wall. Each pushes a rich AgentReply into this
     // per-turn collector; we read it after the graph run and the worker sends it
     // in place of the text reply. Card/menu content is resolved from the real
     // catalogue (grounding), so the LLM can't invent prices or images.
