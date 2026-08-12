@@ -141,18 +141,36 @@ export class AgentGraphService {
 
     const llm = createChatModel({ temperature: 0.3, maxTokens: 2048 });
 
+    // Which surface the customer is on. Two things make the web different:
+    //   1. There is no phone number, and the transaction tools key orders,
+    //      shipments and refunds by one. Handing the model a tool it cannot
+    //      complete produces confident nonsense, so it doesn't get them.
+    //   2. On the web the MERCHANT owns the cart and the checkout (see
+    //      docs/web-widget-and-actions-design.md §1.2) — we are answering
+    //      questions about their catalogue, not taking the payment.
+    //
+    // This `if` is the first crack of the per-business tool registry described
+    // in §1.4. When that lands, this becomes a capability lookup rather than a
+    // channel check — keep it in one place until then.
+    const isWeb = state.channel === 'WEB';
+
     const tools: StructuredToolInterface[] = [
       createInventorySearchTool(this.inventorySource, state.businessId),
       createListProductsTool(this.inventorySource, state.businessId),
       createCheckStockTool(this.inventorySource, state.businessId),
-      createCreatePaymentLinkTool(this.payments, {
-        businessId: state.businessId,
-        conversationId: state.conversationId,
-        customerPhone: state.customerPhone,
-        customerName: state.customerName,
-      }),
-      createVerifyPaymentTool(this.payments, state.businessId),
     ];
+
+    if (!isWeb) {
+      tools.push(
+        createCreatePaymentLinkTool(this.payments, {
+          businessId: state.businessId,
+          conversationId: state.conversationId,
+          customerPhone: state.customerPhone,
+          customerName: state.customerName,
+        }),
+        createVerifyPaymentTool(this.payments, state.businessId),
+      );
+    }
 
     // Shipping tools opt-in per tenant — only exposed when the seller has
     // enabled shipping in their dashboard. Cheap point-read; we already round-
@@ -161,7 +179,7 @@ export class AgentGraphService {
       where: { id: state.businessId },
       select: { shippingEnabled: true },
     });
-    const shippingEnabled = !!biz?.shippingEnabled;
+    const shippingEnabled = !!biz?.shippingEnabled && !isWeb;
     if (shippingEnabled) {
       const shippingCtx = {
         businessId: state.businessId,
@@ -175,35 +193,40 @@ export class AgentGraphService {
       );
     }
 
-    // Refund tools — always available so the agent can triage at any point.
-    const refundCtxBuild = {
-      businessId: state.businessId,
-      conversationId: state.conversationId,
-      customerPhone: state.customerPhone,
-    };
-    tools.push(
-      createStartRefundTriageTool(this.refunds, refundCtxBuild),
-      createRequestProofImageTool(),
-      createAnalyzeProofImageTool(this.refunds, refundCtxBuild),
-      createProposeRefundTool(this.refunds),
-    );
-
-    // Customer info — capture an email post-payment for the receipt PDF.
-    tools.push(
-      createUpdateCustomerEmailTool(this.prisma, {
+    // Refund tools — always available on WhatsApp so the agent can triage at any
+    // point. Withheld on the web: a refund is against an order we took, and on
+    // the web the merchant took the payment, so there is nothing here to refund.
+    if (!isWeb) {
+      const refundCtxBuild = {
         businessId: state.businessId,
-      }),
-    );
-
-    // Order memory (improvement #1) — let the agent look up the customer's own
-    // recent orders instead of asking for an order ID it never issued, and stop
-    // re-asking "did you pay?" once an order is already PAID.
-    tools.push(
-      createGetCustomerOrdersTool(this.prisma, {
-        businessId: state.businessId,
+        conversationId: state.conversationId,
         customerPhone: state.customerPhone,
-      }),
-    );
+      };
+      tools.push(
+        createStartRefundTriageTool(this.refunds, refundCtxBuild),
+        createRequestProofImageTool(),
+        createAnalyzeProofImageTool(this.refunds, refundCtxBuild),
+        createProposeRefundTool(this.refunds),
+      );
+
+      // Customer info — capture an email post-payment for the receipt PDF.
+      tools.push(
+        createUpdateCustomerEmailTool(this.prisma, {
+          businessId: state.businessId,
+        }),
+      );
+
+      // Order memory (improvement #1) — let the agent look up the customer's own
+      // recent orders instead of asking for an order ID it never issued, and stop
+      // re-asking "did you pay?" once an order is already PAID. Keyed by phone,
+      // so it can only ever return nothing for a web visitor.
+      tools.push(
+        createGetCustomerOrdersTool(this.prisma, {
+          businessId: state.businessId,
+          customerPhone: state.customerPhone,
+        }),
+      );
+    }
 
     // Presentation tools — let the agent send tappable menus + product photos
     // instead of a plain-text wall. Each pushes a rich AgentReply into this

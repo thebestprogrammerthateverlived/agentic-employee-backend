@@ -158,10 +158,15 @@ export class AgentOrchestratorService {
     // Breach escalation (improvement #4) — count detected prompt-injection /
     // secret-probe attempts per customer. After WARN → one final warning;
     // after STOP → go silent for the cooldown AND alert the owner once.
+    //
+    // Counted against `customerRef`, not `customerPhone`. On WhatsApp these are
+    // the same string so nothing changes there; on the web there is no phone, so
+    // keying on it would collapse every visitor onto one shared counter and let
+    // a single abuser silence the agent for the whole site.
     const breach = await this.guardrails.recordBreachAttempt(
       messageContent,
       businessId,
-      customerPhone,
+      customerRef,
     );
     if (breach.action === 'warn') {
       return {
@@ -175,7 +180,7 @@ export class AgentOrchestratorService {
       if (breach.notifyOwner) {
         await this.alertOwnerSecurity(
           businessId,
-          customerPhone,
+          customerRef,
           breach.count,
           this.guardrails.injectionPatterns(messageContent).join(', ') || undefined,
         );

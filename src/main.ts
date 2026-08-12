@@ -113,9 +113,38 @@ async function bootstrap(): Promise<void> {
     config.get('FRONTEND_URL', { infer: true }),
     config.get('ADMIN_FRONTEND_URL', { infer: true }),
   ].filter((o): o is string => !!o);
+
+  // Two different CORS policies in one app, chosen per request.
+  //
+  // Everything except the widget keeps the strict rule above: a fixed origin
+  // allowlist with credentials on, because the seller dashboard sends the
+  // httpOnly refresh cookie.
+  //
+  // `/widget/*` cannot work that way — it is called from thousands of merchant
+  // websites whose addresses we only learn from the seller's settings, and a
+  // preflight arrives before we know which seller is asking (the embed key is in
+  // the POST body, not the OPTIONS request). So it reflects whatever origin asks
+  // and turns credentials OFF.
+  //
+  // That is not a hole. Reflecting an origin only allows a browser to *read a
+  // response it would have received anyway*; it grants no authority. The real
+  // gate is inside the handler, which refuses any origin the seller hasn't
+  // listed. Credentials must stay off: reflect-any + credentials would let any
+  // site make authenticated calls as a logged-in seller.
   await app.register(fastifyCors, {
-    origin: allowedOrigins,
-    credentials: true,
+    delegator: (req, done) => {
+      if (req.url?.startsWith('/widget')) {
+        done(null, {
+          origin: true,
+          credentials: false,
+          methods: ['GET', 'POST', 'OPTIONS'],
+          allowedHeaders: ['Content-Type', 'Authorization'],
+          maxAge: 600,
+        });
+        return;
+      }
+      done(null, { origin: allowedOrigins, credentials: true });
+    },
   });
 
   app.useGlobalPipes(

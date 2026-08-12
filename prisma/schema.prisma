@@ -219,6 +219,23 @@ model Business {
   metaCatalogId  String?
   catalogEnabled Boolean @default(false)
 
+  // Website widget (Phase 2). The seller pastes a snippet onto their own site and
+  // the same agent answers there. Off by default so existing tenants are
+  // unaffected.
+  //
+  // widgetEmbedKey is PUBLIC — it ships in the snippet and is visible in the
+  // page source of every merchant site. It is an identifier, NOT a secret, so it
+  // authorises nothing on its own: the actual gate is widgetOrigins. Anyone can
+  // read the key, but a request from an origin the seller didn't list is
+  // refused, which is what stops a scraper burning the seller's AI budget.
+  widgetEnabled  Boolean  @default(false)
+  widgetEmbedKey String?  @unique
+  widgetOrigins  String[] @default([]) // exact scheme+host+port, e.g. https://shop.example.com
+  // Optional look-and-feel. Greeting falls back to aiGreeting, which the
+  // WhatsApp agent already uses, so most sellers configure nothing.
+  widgetAccentColor String?
+  widgetGreeting    String?
+
   // Flutterwave
   flutterwaveSubaccountId String?
   // Numeric subaccount id (FLW `data.id`) — distinct from the `RS_...` string in

@@ -46,6 +46,11 @@ export interface EnvConfig {
   // Separate super-admin frontend origin (its own subdomain, behind Cloudflare
   // Access). Added to the CORS allowlist so the admin app can call /admin/*.
   ADMIN_FRONTEND_URL?: string;
+  // This API's own public address. Unlike FRONTEND_URL it has to be baked into
+  // the widget snippet a seller pastes onto their site, so the backend needs to
+  // know its own external name — it can't infer it from a request it hasn't
+  // received yet. Defaults to the local dev address.
+  PUBLIC_API_URL?: string;
 
   // Auth refresh-token cookie. Deployment-specific:
   //  - same-site (app+api share a domain): SameSite=lax.

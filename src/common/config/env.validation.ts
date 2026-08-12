@@ -81,6 +81,7 @@ class EnvironmentVariables {
 
   @IsOptional() @IsString() FRONTEND_URL?: string;
   @IsOptional() @IsString() ADMIN_FRONTEND_URL?: string;
+  @IsOptional() @IsString() PUBLIC_API_URL?: string;
 
   @IsOptional() @IsIn(['lax', 'strict', 'none'])
   COOKIE_SAMESITE?: 'lax' | 'strict' | 'none';
@@ -191,6 +192,12 @@ export function validateEnv(
     META_API_VERSION: config.META_API_VERSION ?? 'v25.0',
     FRONTEND_URL: config.FRONTEND_URL ?? 'http://localhost:3001',
     ADMIN_FRONTEND_URL: blankToUndefined(config.ADMIN_FRONTEND_URL),
+    // Falls back to the local dev address. In production this must be the real
+    // external API origin or every seller's embed snippet points at localhost.
+    PUBLIC_API_URL: (
+      (typeof config.PUBLIC_API_URL === 'string' && config.PUBLIC_API_URL.trim()) ||
+      `http://localhost:${config.PORT ?? 3000}`
+    ).replace(/\/+$/, ''),
     COOKIE_SAMESITE: config.COOKIE_SAMESITE ?? 'lax',
     // Default Secure on in production, off in dev (no HTTPS on localhost).
     COOKIE_SECURE: parseBoolean(
