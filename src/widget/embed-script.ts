@@ -14,9 +14,20 @@
  * never has to touch their site again as the widget gains abilities.
  *
  * Trust boundary: this script is in the merchant's origin, so it can see their
- * DOM and cookies. The iframe holds the conversation and the session token and
- * is sealed off. They speak only through `postMessage`, and BOTH sides check
- * `event.origin` on every message — that check is the entire boundary.
+ * DOM and cookies. The iframe holds the conversation and is sealed off. They
+ * speak only through `postMessage`, and BOTH sides check `event.origin` on every
+ * message — that check is the entire boundary.
+ *
+ * ⚠️ **The session is opened HERE, not in the frame, and that is load-bearing.**
+ * A request from this script carries the merchant's origin, which the browser
+ * sets and page JavaScript cannot forge — so the seller's website allowlist
+ * actually means something. A request from the frame would carry *our* domain
+ * instead, and the allowlist would check our own address against the seller's
+ * list. So: open the session out here, hand the token in.
+ *
+ * A knock-on benefit: if the seller hasn't allowlisted this site, the session is
+ * refused and we mount nothing at all. No broken bubble, no error on someone's
+ * shop front — the widget is simply absent.
  */
 
 export function buildEmbedScript(params: { apiBase: string; frameUrl: string }): string {
@@ -49,7 +60,35 @@ export function buildEmbedScript(params: { apiBase: string; frameUrl: string }):
   if (window.__agentEmployeeWidget) return;
   window.__agentEmployeeWidget = true;
 
-  var launcher, frame, wrap, open = false, ready = false;
+  var launcher, frame, wrap, open = false, ready = false, session = null;
+
+  var VISITOR_KEY = 'agentemployee.visitorId';
+
+  // Stored on the MERCHANT's origin, deliberately: one visitor identity per
+  // website, and it survives even though the frame is sandboxed. Wrapped
+  // because storage throws outright in some privacy modes.
+  function storedVisitor() {
+    try {
+      var v = window.localStorage.getItem(VISITOR_KEY);
+      return /^vis_[a-f0-9]{24}$/.test(v || '') ? v : null;
+    } catch (e) { return null; }
+  }
+  function rememberVisitor(id) {
+    try { window.localStorage.setItem(VISITOR_KEY, id); } catch (e) {}
+  }
+
+  function openSession(done) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', CONFIG.apiBase + '/widget/session', true);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status !== 200) { done(null); return; }
+      try { done(JSON.parse(xhr.responseText)); } catch (e) { done(null); }
+    };
+    xhr.onerror = function () { done(null); };
+    xhr.send(JSON.stringify({ embedKey: embedKey, visitorId: storedVisitor() || undefined }));
+  }
 
   function el(tag, style) {
     var node = document.createElement(tag);
@@ -63,12 +102,16 @@ export function buildEmbedScript(params: { apiBase: string; frameUrl: string }):
       'display:flex;flex-direction:column;align-items:flex-end;gap:12px;');
 
     frame = document.createElement('iframe');
-    frame.src = CONFIG.frameUrl + '?k=' + encodeURIComponent(embedKey);
+    frame.src = CONFIG.frameUrl;
     frame.title = 'Chat with us';
     frame.setAttribute('allow', 'clipboard-write');
-    // No allow-same-origin: the frame stays in its own opaque origin relative to
-    // this page, so nothing in it can reach the merchant's cookies or DOM.
-    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups');
+    // allow-same-origin keeps the frame on OUR origin — it does NOT give it the
+    // merchant's origin, so it still cannot read this page, its DOM or its
+    // cookies. Without it the frame would be dropped into an opaque origin,
+    // where localStorage throws and requests carry "Origin: null". The usual
+    // warning about combining allow-scripts with allow-same-origin applies only
+    // when the frame is same-origin with its embedder, which this never is.
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
     frame.style.cssText =
       'width:min(400px,calc(100vw - 32px));height:min(640px,calc(100vh - 120px));' +
       'border:0;border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.18);' +
@@ -110,6 +153,13 @@ export function buildEmbedScript(params: { apiBase: string; frameUrl: string }):
     switch (data.type) {
       case 'agent:ready':
         ready = true;
+        // Hand over the session we opened from the merchant's origin. The frame
+        // cannot obtain this itself — see the note at the top of this file.
+        post({
+          type: 'agent:session',
+          sessionToken: session.sessionToken,
+          business: session.business,
+        });
         // Tell the frame where the visitor is. Unused today; this is the channel
         // the cart/guide work will travel on, and shipping it now means the
         // snippet never has to change.
@@ -126,10 +176,20 @@ export function buildEmbedScript(params: { apiBase: string; frameUrl: string }):
     }
   });
 
+  // Open the session first; only mount if the seller has allowlisted this site.
+  function start() {
+    openSession(function (opened) {
+      if (!opened || !opened.sessionToken) return; // not allowed here — stay invisible
+      session = opened;
+      rememberVisitor(opened.visitorId);
+      mount();
+    });
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mount);
+    document.addEventListener('DOMContentLoaded', start);
   } else {
-    mount();
+    start();
   }
 })();
 `;

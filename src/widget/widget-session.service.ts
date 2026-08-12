@@ -41,6 +41,14 @@ interface SessionTokenPayload {
  * client (curl), and that is fine: the widget's whole purpose is to be called
  * from browsers, and a scripted attacker who forges an Origin still has to get
  * past the per-visitor and per-business rate limits.
+ *
+ * ⚠️ **`openSession` must be called by the LOADER SCRIPT, never by the chat
+ * iframe.** The loader runs in the merchant's page, so the browser stamps the
+ * merchant's origin on its request and the allowlist means something. The iframe
+ * is served from our own domain, so a request from it carries *our* origin — if
+ * the frame opened its own session the check would compare our domain against
+ * the seller's list and the allowlist would be decoration. The loader opens the
+ * session and hands the token to the frame over postMessage.
  */
 @Injectable()
 export class WidgetSessionService {
@@ -188,10 +196,20 @@ export class WidgetSessionService {
     if (payload.typ !== 'widget') throw new UnauthorizedException('Widget session expired');
 
     // A seller token and a widget token are signed with the same secret, so the
-    // `typ` check above is what stops one being used as the other. Re-checking
-    // the origin stops a token lifted from one site being replayed on another.
+    // `typ` check above is what stops one being used as the other.
+    //
+    // Origin here is a *sanity* check, not the gate — the gate already ran when
+    // the session was opened. Two origins are legitimate:
+    //   - the merchant's own site, when the loader script calls us directly;
+    //   - OUR frontend, because the chat itself is an iframe served from our
+    //     domain, and a request it makes carries our origin, not the merchant's.
+    // That second case is why this cannot be a strict `=== payload.org`: the
+    // frame would fail every time.
     const current = WidgetSessionService.normaliseOrigin(origin);
-    if (!current || current !== payload.org) {
+    const ourFrame = WidgetSessionService.normaliseOrigin(
+      this.config.get('FRONTEND_URL', { infer: true }),
+    );
+    if (current && current !== payload.org && current !== ourFrame) {
       throw new ForbiddenException('Widget is not available on this site');
     }
 
