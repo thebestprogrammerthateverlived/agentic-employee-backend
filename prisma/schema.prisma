@@ -319,15 +319,128 @@ model Business {
   onboardingStatus OnboardingStatus @default(REGISTERED)
   isLive           Boolean          @default(false) // gated by §5.10
 
-  products       Product[]
-  conversations  Conversation[]
-  orders         Order[]
-  shipments      Shipment[]
-  notifications  Notification[]
-  refundRequests RefundRequest[]
-  controlSession PlatformControlSession?
-  createdAt      DateTime                @default(now())
-  updatedAt      DateTime                @updatedAt
+  products            Product[]
+  conversations       Conversation[]
+  orders              Order[]
+  shipments           Shipment[]
+  notifications       Notification[]
+  refundRequests      RefundRequest[]
+  controlSession      PlatformControlSession?
+  merchantIntegration MerchantIntegration?
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+}
+
+// ---------- Merchant backend integration (website actions) ----------
+//
+// How a seller's OWN website backend is wired to the agent. The agent never
+// touches the visitor's browser or the merchant's page (see
+// docs/web-widget-and-actions-design.md §5.0); it calls these endpoints from our
+// server. One integration per business, holding N action mappings — one per
+// capability from src/merchant/capabilities.ts.
+
+enum MerchantAuthType {
+  NONE // public/unauthenticated endpoints
+  BEARER // Authorization: Bearer <secret>
+  HEADER // <authHeaderName>: <secret>  — e.g. X-API-Key
+  BASIC // Authorization: Basic base64(secret)  — secret is "user:pass"
+}
+
+model MerchantIntegration {
+  id         String   @id @default(cuid())
+  businessId String   @unique
+  business   Business @relation(fields: [businessId], references: [id])
+
+  // Every outbound call is pinned to this host. A mapping's path is joined onto
+  // it and the result re-checked, so a crafted path can never send our backend
+  // somewhere else (SSRF).
+  baseUrl String
+
+  authType       MerchantAuthType @default(NONE)
+  authHeaderName String? // required when authType = HEADER
+  // AES-256-GCM via EncryptionService, same as the per-tenant WhatsApp tokens.
+  // NEVER leaves the backend — the widget receives a session token, never this.
+  credentialEnc String?
+
+  // Master switch, plus a safety catch: readOnly refuses every capability marked
+  // `mutates` regardless of what is mapped. Sellers start read-only.
+  enabled  Boolean @default(false)
+  readOnly Boolean @default(true)
+
+  timeoutMs Int @default(5000)
+
+  // Circuit breaker. After `consecutiveFailures` crosses the threshold the
+  // invoker stops calling until openedUntil passes, so one broken merchant API
+  // can't make every conversation hang.
+  consecutiveFailures Int       @default(0)
+  openedUntil         DateTime?
+
+  lastOkAt    DateTime?
+  lastErrorAt DateTime?
+  lastError   String?
+
+  actions   MerchantAction[]
+  logs      MerchantActionLog[]
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+}
+
+model MerchantAction {
+  id            String              @id @default(cuid())
+  integrationId String
+  integration   MerchantIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // One of CAPABILITY_NAMES. Not a DB enum on purpose: the vocabulary lives in
+  // code with its schemas, and a migration per new capability would be friction
+  // with no safety gain (the invoker rejects unknown names anyway).
+  capability String
+
+  method String @default("GET") // GET | POST | PUT | PATCH
+  // Path template joined onto baseUrl. {placeholders} are filled ONLY from
+  // schema-validated input, url-encoded. e.g. /api/products?q={query}
+  path String
+
+  // JSON body template for non-GET, same {placeholder} rules.
+  bodyTemplate Json?
+
+  // Where the useful part of their response lives, e.g. "data.items".
+  // Empty means the response root.
+  resultPath String?
+
+  // Their field names keyed by ours: {"name":"title","price":"variants.0.price"}.
+  // Same idea as googleSheetColumnMap. Anything unmapped is dropped — the model
+  // never sees a merchant's raw payload.
+  responseMap Json?
+
+  enabled Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([integrationId, capability])
+}
+
+model MerchantActionLog {
+  id            String              @id @default(cuid())
+  integrationId String
+  integration   MerchantIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  capability     String
+  conversationId String?
+  // The end user the merchant's server vouched for, when there was one.
+  customerRef String?
+
+  // Arguments as the agent supplied them, after validation. Response bodies are
+  // deliberately NOT stored — they can hold another person's order details.
+  args       Json?
+  ok         Boolean
+  statusCode Int?
+  durationMs Int?
+  error      String?
+
+  createdAt DateTime @default(now())
+
+  @@index([integrationId, createdAt])
 }
 
 // ---------- Product (one row per sellable SKU) ----------

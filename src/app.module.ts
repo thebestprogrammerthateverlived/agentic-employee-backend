@@ -21,6 +21,7 @@ import { RefundsModule } from './refunds/refunds.module';
 import { PublicModule } from './public/public.module';
 import { AdminModule } from './admin/admin.module';
 import { ReengagementModule } from './reengagement/reengagement.module';
+import { MerchantModule } from './merchant/merchant.module';
 import { WidgetModule } from './widget/widget.module';
 import { HealthController } from './health.controller';
 
@@ -50,6 +51,9 @@ import { HealthController } from './health.controller';
     PublicModule,
     AdminModule,
     ReengagementModule,
+    // @Global — AgentGraphService injects MerchantActionService without an
+    // import, avoiding another edge in the Agent/Whatsapp/Queue cycle.
+    MerchantModule,
     WidgetModule,
   ],
   controllers: [HealthController],

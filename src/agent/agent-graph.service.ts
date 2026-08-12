@@ -14,6 +14,8 @@ import { RefundsService } from '../refunds/refunds.service';
 import { ShippingService } from '../shipping/shipping.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { UsageMeteringService } from '../common/services/usage-metering.service';
+import { MerchantActionService } from '../merchant/merchant-action.service';
+import { buildMerchantTools } from '../merchant/merchant-tools';
 import {
   createInventorySearchTool,
   createListProductsTool,
@@ -93,6 +95,10 @@ export class AgentGraphService {
     // no module import here; the provider is resolved by the DI container.
     private readonly refunds: RefundsService,
     private readonly usageMetering: UsageMeteringService,
+    // MerchantActionService — turns whatever a seller connected from their OWN
+    // website backend into callable tools. @Global() MerchantModule, same
+    // pattern as PaymentService above.
+    private readonly merchant: MerchantActionService,
   ) {}
 
   async run(state: AgentState): Promise<{
@@ -154,11 +160,43 @@ export class AgentGraphService {
     // channel check — keep it in one place until then.
     const isWeb = state.channel === 'WEB';
 
-    const tools: StructuredToolInterface[] = [
-      createInventorySearchTool(this.inventorySource, state.businessId),
-      createListProductsTool(this.inventorySource, state.businessId),
-      createCheckStockTool(this.inventorySource, state.businessId),
-    ];
+    // What THIS business connected from its own website backend. Fetched first
+    // because it decides whether our catalogue tools appear at all.
+    const merchantTools = await buildMerchantTools(this.merchant, {
+      businessId: state.businessId,
+      conversationId: state.conversationId,
+      // No verified end user yet — the merchant-signed identity session is the
+      // next phase. Until then customer-scoped capabilities (orders, cart)
+      // refuse and the agent asks the customer to sign in, which is correct
+      // behaviour rather than a stub.
+      customerRef: undefined,
+    });
+
+    /**
+     * ONE CATALOGUE PER BUSINESS.
+     *
+     * If a seller has connected `products.search` on their own site, THEIR
+     * catalogue is the source of truth and ours must disappear — owner decision,
+     * 2026-08-12: *"I don't think they would have a catalog with us and have
+     * another catalog elsewhere, because they will have to be reconciling it in
+     * two places."*
+     *
+     * This is not tidiness. Handing the model two product tools makes it pick
+     * one at random: observed in testing, the agent answered "we don't have
+     * that" from our catalogue for an item that was sitting in the merchant's
+     * API the whole time. A wrong "no" costs a sale and reads as the AI being
+     * broken.
+     */
+    const merchantOwnsCatalogue = merchantTools.some((t) => t.name === 'products_search');
+
+    const tools: StructuredToolInterface[] = [];
+    if (!merchantOwnsCatalogue) {
+      tools.push(
+        createInventorySearchTool(this.inventorySource, state.businessId),
+        createListProductsTool(this.inventorySource, state.businessId),
+        createCheckStockTool(this.inventorySource, state.businessId),
+      );
+    }
 
     if (!isWeb) {
       tools.push(
@@ -234,12 +272,32 @@ export class AgentGraphService {
     // in place of the text reply. Card/menu content is resolved from the real
     // catalogue (grounding), so the LLM can't invent prices or images.
     const presentation = createPresentationCollector();
-    tools.push(
-      createShowCategoryMenuTool(this.inventorySource, state.businessId, presentation),
-      createShowProductMenuTool(this.inventorySource, state.businessId, presentation),
-      createShowProductCardTool(this.inventorySource, state.businessId, presentation),
-      createShowChoicesTool(presentation),
-    );
+    if (!merchantOwnsCatalogue) {
+      // These three resolve products from OUR InventorySource, so they'd draw
+      // beautiful cards full of the wrong catalogue for a merchant-connected
+      // seller. Rich display of a merchant's own products needs the presentation
+      // tools to accept records rather than look them up — a real piece of work,
+      // deliberately not done here. Until then those sellers get accurate text,
+      // which is the right trade: wrong-but-pretty is worse than plain-and-right.
+      tools.push(
+        createShowCategoryMenuTool(this.inventorySource, state.businessId, presentation),
+        createShowProductMenuTool(this.inventorySource, state.businessId, presentation),
+        createShowProductCardTool(this.inventorySource, state.businessId, presentation),
+      );
+    }
+    // Content-free, so it's safe either way.
+    tools.push(createShowChoicesTool(presentation));
+
+    // Whatever THIS business connected from its own website backend
+    // (products.search, orders.get, cart.add, support.create…). Empty for every
+    // seller who hasn't connected a site, so this is a no-op on the WhatsApp
+    // path today. Built above, appended here so tool order stays readable.
+    //
+    // This is the per-business half of the tool registry: the list above is what
+    // OUR platform can do, this is what THIS merchant's system can do. Server to
+    // server — nothing here touches the visitor's browser
+    // (docs/web-widget-and-actions-design.md §5.0).
+    tools.push(...merchantTools);
 
     const toolsByName: Record<string, StructuredToolInterface> = {};
     for (const t of tools) toolsByName[t.name] = t;
