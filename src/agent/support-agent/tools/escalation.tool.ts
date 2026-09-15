@@ -9,7 +9,7 @@ import { NotificationsService } from '../../../notifications/notifications.servi
 import { NotificationType } from '../../../notifications/dto/notification-type.enum';
 import type { ConversationTurn } from '../support-agent.service';
 
-export const SUPPORT_OPERATOR_EMAIL = 'oluwapelumiojutawo@gmail.com';
+export const SUPPORT_OPERATOR_EMAIL = 'customercare@agentic-employee.org';
 const MAX_ESCALATIONS_PER_DAY = 3;
 
 const logger = new Logger('SupportEscalationTool');
@@ -160,13 +160,13 @@ export function createEscalateToSupportTool(
         return JSON.stringify({
           escalated: false,
           message:
-            'You have already opened the maximum number of support escalations for today (3). Our team is on the previous ones — please email oluwapelumiojutawo@gmail.com if it is urgent.',
+            'You have already opened the maximum number of support escalations for today (3). Our team is on the previous ones — please email customercare@agentic-employee.org if it is urgent.',
         });
       }
       return JSON.stringify({
         escalated: false,
         message:
-          "I couldn't reach our support team automatically. Please email oluwapelumiojutawo@gmail.com directly.",
+          "I couldn't reach our support team automatically. Please email customercare@agentic-employee.org directly.",
       });
     },
     {

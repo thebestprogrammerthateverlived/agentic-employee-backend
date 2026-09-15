@@ -70,7 +70,7 @@ export class OnboardingService {
       to: business.ownerEmail,
       subject: 'Your AgentEmployee verification code',
       text:
-        `Hi ${business.ownerName},\n\n` +
+        `Hi ${business.ownerName} 👋,\n\n` +
         `Your AgentEmployee verification code is: ${code}\n\n` +
         'Enter this code on the verification page to activate your store. ' +
         'It expires in 10 minutes.\n\n' +

@@ -44,7 +44,7 @@ export class SupportAgentService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly graph: SupportAgentGraphService,
-  ) {}
+  ) { }
 
   async handleControlMessage(
     businessId: string,
@@ -68,13 +68,13 @@ export class SupportAgentService {
       );
       let reply: string;
       if (result.escalated) {
-        reply = "Done — our support team will reach out within 24 hours. You can also email oluwapelumiojutawo@gmail.com directly.";
+        reply = "Done — our support team will reach out within 24 hours. You can also email customercare@agentic-employee.org directly.";
       } else if (result.reason === 'cap-exceeded') {
         reply =
-          "You've already opened the daily limit of support escalations (3). Our team is on the previous ones — please email oluwapelumiojutawo@gmail.com if it's urgent.";
+          "You've already opened the daily limit of support escalations (3). Our team is on the previous ones — please email customercare@agentic-employee.org if it's urgent.";
       } else {
         reply =
-          "I couldn't reach our support team automatically. Please email oluwapelumiojutawo@gmail.com directly.";
+          "I couldn't reach our support team automatically. Please email customercare@agentic-employee.org directly.";
       }
       await this.recordTurns(businessId, state, message, reply, false);
       return reply;
