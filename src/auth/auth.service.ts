@@ -201,6 +201,22 @@ export class AuthService {
     return this.issueTokens(payload.sub, business.ownerEmail, business.tokenVersion);
   }
 
+  async invalidateRefreshToken(refreshToken: string): Promise<void> {
+    try {
+      const payload = await this.jwt.verifyAsync<JwtPayload>(refreshToken, {
+        secret: this.config.get('JWT_REFRESH_SECRET', { infer: true }),
+      });
+      if (payload.jti) {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const remaining = (payload.exp ?? nowSeconds) - nowSeconds;
+        const ttlSeconds = remaining > 0 ? remaining : 3600;
+        await this.redis.set(`auth:used_refresh_jti:${payload.jti}`, '1', 'EX', ttlSeconds, 'NX');
+      }
+    } catch {
+      // Token already expired or invalid — nothing to invalidate.
+    }
+  }
+
   /**
    * Step 1 of reset: email a single-use link if the account exists. Always
    * resolves to { ok: true } regardless of whether the email matches an account

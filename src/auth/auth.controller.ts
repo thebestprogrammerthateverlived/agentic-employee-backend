@@ -48,7 +48,13 @@ export class AuthController {
   }
 
   private clearRefreshCookie(reply: FastifyReply): void {
-    reply.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+    reply.clearCookie(REFRESH_COOKIE, {
+      path: REFRESH_COOKIE_PATH,
+      httpOnly: true,
+      secure: this.config.get('COOKIE_SECURE', { infer: true }),
+      sameSite: this.config.get('COOKIE_SAMESITE', { infer: true }),
+      domain: this.config.get('COOKIE_DOMAIN', { infer: true }) || undefined,
+    });
   }
 
   @Post('register')
@@ -112,7 +118,14 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @UseGuards(OriginGuard)
-  logout(@Res({ passthrough: true }) reply: FastifyReply): { ok: true } {
+  async logout(
+    @Req() req: FastifyRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<{ ok: true }> {
+    const token = req.cookies?.[REFRESH_COOKIE];
+    if (token) {
+      await this.auth.invalidateRefreshToken(token);
+    }
     this.clearRefreshCookie(reply);
     return { ok: true };
   }
