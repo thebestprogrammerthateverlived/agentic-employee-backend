@@ -157,9 +157,39 @@ export class WhatsappWebhookController {
       return;
     }
 
+    if (change.field === 'account_update') {
+      const value = change.value as unknown as Record<string, unknown>;
+      const eventName = (value?.event as string) ?? 'unknown';
+
+      if (eventName === 'PARTNER_REMOVED') {
+        const eventWabaId =
+          (value?.waba_info as Record<string, unknown>)?.waba_id as
+            | string
+            | undefined;
+        const lookupWabaId = wabaId ?? eventWabaId;
+        if (lookupWabaId) {
+          const biz = await this.prisma.business.findFirst({
+            where: { whatsappWabaId: lookupWabaId },
+            select: { id: true },
+          });
+          if (biz) {
+            this.logger.log(
+              `PARTNER_REMOVED for business=${biz.id} waba=${lookupWabaId} — auto-disconnecting`,
+            );
+            await this.statusService.disconnect(biz.id);
+          }
+        }
+      }
+
+      await this.events.record(APP_LEVEL_BUSINESS_ID, {
+        eventType: `account_update:${eventName}`,
+        signatureValid: true,
+        summary: `event=${eventName}`,
+      });
+      return;
+    }
+
     if (change.field !== 'messages') {
-      // Other fields we don't yet consume (account_update, account_alerts,
-      // calls, etc.). Still record at app-level for visibility.
       await this.events.record(APP_LEVEL_BUSINESS_ID, {
         eventType: change.field,
         signatureValid: true,

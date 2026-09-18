@@ -321,6 +321,7 @@ export class MetaGraphService {
       'status',
       'throughput',
       'platform_type',
+      'is_on_biz_app',
     ].join(',');
     const url = `${this.baseUrl()}/${encodeURIComponent(
       phoneNumberId,
@@ -328,6 +329,25 @@ export class MetaGraphService {
     return this.request<MetaPhoneNumberInfo>(url, accessToken, {
       method: 'GET',
     });
+  }
+
+  /**
+   * GET /{waba_id}/phone_numbers — list phone numbers linked to a WABA.
+   * Used during coexistence onboarding where the FINISH event only returns
+   * `waba_id` (no `phone_number_id`). The WABA will have exactly one number
+   * in a coexistence setup; we take the first.
+   */
+  async getPhoneNumbersForWaba(
+    wabaId: string,
+    accessToken: string,
+  ): Promise<Array<{ id: string; display_phone_number?: string }>> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(
+      wabaId,
+    )}/phone_numbers?fields=id,display_phone_number`;
+    const result = await this.request<{
+      data: Array<{ id: string; display_phone_number?: string }>;
+    }>(url, accessToken, { method: 'GET' });
+    return result.data ?? [];
   }
 
   /**
@@ -642,6 +662,7 @@ export interface MetaPhoneNumberInfo {
   code_verification_status?: string;
   status?: string;
   platform_type?: string;
+  is_on_biz_app?: boolean;
   throughput?: { level?: string };
 }
 

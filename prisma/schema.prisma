@@ -145,6 +145,11 @@ enum NotificationStatus {
   FAILED
 }
 
+enum WhatsappConnectionMode {
+  COEXISTENCE
+  FULL_MIGRATION
+}
+
 // ---------- Organization (1 business each in MVP; org model is Phase 2) ----------
 
 model Organization {
@@ -202,7 +207,8 @@ model Business {
   // operator can rotate the PIN if Meta ever asks for it again, never used
   // for auth on our side.
   whatsappMetaPinHash   String?
-  whatsappConnectedAt   DateTime?
+  whatsappConnectedAt       DateTime?
+  whatsappConnectionMode    WhatsappConnectionMode?
 
   // Inventory
   inventoryMode         InventoryMode @default(MANAGED)
@@ -327,8 +333,45 @@ model Business {
   refundRequests      RefundRequest[]
   controlSession      PlatformControlSession?
   merchantIntegration MerchantIntegration?
+  onboardingAttempts  OnboardingAttempt[]
   createdAt           DateTime                @default(now())
   updatedAt           DateTime                @updatedAt
+}
+
+// ---------- Onboarding attempt (Embedded Signup session tracking) ----------
+//
+// Durable record of an in-flight (or completed) Embedded Signup flow. Stage 0
+// uses it for session-logging (SUBMIT/PROGRESS/CANCEL/ERROR events so we can
+// see where sellers drop out). Stage 1 expands it into a crash-safe exchange
+// with per-step idempotency + resume.
+//
+// A business may have multiple attempts (retries, cancelled flows). The most
+// recent incomplete attempt is the "current" one.
+
+model OnboardingAttempt {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id])
+
+  esVersion     String  // "v2" | "v4"
+  requestedMode String? // "coexistence" | "full_migration"
+
+  // Populated during the exchange (Stage 1 — crash-safe). Nullable for now.
+  wabaId        String?
+  phoneNumberId String?
+  verifiedMode  String?
+  tokenEnc      String? // AES-256-GCM encrypted access token (Stage 1)
+
+  // Per-step tracking. `steps` is an append-only JSON array of
+  // { event, currentStep, timestamp, errorMessage? } objects.
+  steps       Json     @default("[]")
+  currentStep String?
+  lastError   String?
+
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([businessId, createdAt])
 }
 
 // ---------- Merchant backend integration (website actions) ----------

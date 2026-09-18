@@ -21,6 +21,7 @@ export interface WhatsappStatusPayload {
   // True when Meta returned cached values from our 60s window vs a live fetch.
   // Useful for the dashboard to dim the "live" indicator on cached reads.
   metaCached: boolean;
+  connectionMode: 'coexistence' | 'full_migration' | null;
 }
 
 /**
@@ -74,6 +75,7 @@ export class WhatsappStatusService {
         whatsappWabaId: true,
         whatsappDisplayPhone: true,
         whatsappDisplayName: true,
+        whatsappConnectionMode: true,
       },
     });
 
@@ -88,6 +90,7 @@ export class WhatsappStatusService {
         throughput: null,
         lastWebhookAt: null,
         metaCached: false,
+        connectionMode: null,
       };
     }
 
@@ -143,6 +146,7 @@ export class WhatsappStatusService {
         throughput: null,
         lastWebhookAt,
         metaCached: false,
+        connectionMode: mapConnectionMode(business.whatsappConnectionMode),
       };
     }
   }
@@ -155,11 +159,19 @@ export class WhatsappStatusService {
   async disconnect(businessId: string): Promise<{ success: true }> {
     const business = await this.prisma.business.findUnique({
       where: { id: businessId },
-      select: { whatsappTokenEnc: true, whatsappWabaId: true },
+      select: {
+        whatsappTokenEnc: true,
+        whatsappWabaId: true,
+        whatsappConnectionMode: true,
+      },
     });
     if (!business) throw new NotFoundException('Business not found');
 
-    if (business.whatsappTokenEnc && business.whatsappWabaId) {
+    // Coexistence numbers cannot be deregistered via the API — the business
+    // must disconnect from the WhatsApp Business App itself. We still clear
+    // local credentials so the platform stops processing messages.
+    const isCoexistence = business.whatsappConnectionMode === 'COEXISTENCE';
+    if (!isCoexistence && business.whatsappTokenEnc && business.whatsappWabaId) {
       const token = this.encryption.decrypt(business.whatsappTokenEnc);
       await this.meta.unsubscribeApp({
         wabaId: business.whatsappWabaId,
@@ -178,6 +190,7 @@ export class WhatsappStatusService {
         whatsappDisplayName: null,
         whatsappMetaPinHash: null,
         whatsappConnectedAt: null,
+        whatsappConnectionMode: null,
         // Stop the agent from trying to send. The setup-fee gate stays paid;
         // this is purely about the WhatsApp surface.
         isLive: false,
@@ -230,6 +243,7 @@ export class WhatsappStatusService {
     business: {
       whatsappDisplayPhone: string | null;
       whatsappDisplayName: string | null;
+      whatsappConnectionMode: string | null;
     },
     cached: boolean,
   ): WhatsappStatusPayload {
@@ -243,8 +257,17 @@ export class WhatsappStatusService {
       throughput: info.throughput_level ?? null,
       lastWebhookAt,
       metaCached: cached,
+      connectionMode: mapConnectionMode(business.whatsappConnectionMode),
     };
   }
+}
+
+function mapConnectionMode(
+  mode: string | null | undefined,
+): 'coexistence' | 'full_migration' | null {
+  if (mode === 'COEXISTENCE') return 'coexistence';
+  if (mode === 'FULL_MIGRATION') return 'full_migration';
+  return null;
 }
 
 interface MetaCachedInfo {
