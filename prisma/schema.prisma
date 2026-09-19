@@ -338,12 +338,15 @@ model Business {
   updatedAt           DateTime                @updatedAt
 }
 
-// ---------- Onboarding attempt (Embedded Signup session tracking) ----------
+// ---------- Onboarding attempt (Embedded Signup crash-safe exchange) ----------
 //
-// Durable record of an in-flight (or completed) Embedded Signup flow. Stage 0
-// uses it for session-logging (SUBMIT/PROGRESS/CANCEL/ERROR events so we can
-// see where sellers drop out). Stage 1 expands it into a crash-safe exchange
-// with per-step idempotency + resume.
+// Durable record of an in-flight (or completed) Embedded Signup flow. The token
+// is persisted here FIRST (before any other Meta API call) so that a crash after
+// the code exchange is recoverable — the code is single-use with a ~30s TTL,
+// but the token survives. Each subsequent step (resolve phone, subscribe,
+// register, fetch metadata, persist to Business) is individually idempotent
+// and recorded in `exchangeSteps`. The `/resume` endpoint replays only
+// incomplete steps.
 //
 // A business may have multiple attempts (retries, cancelled flows). The most
 // recent incomplete attempt is the "current" one.
@@ -356,14 +359,27 @@ model OnboardingAttempt {
   esVersion     String  // "v2" | "v4"
   requestedMode String? // "coexistence" | "full_migration"
 
-  // Populated during the exchange (Stage 1 — crash-safe). Nullable for now.
+  // Core exchange data — populated step by step during the crash-safe sequence.
   wabaId        String?
   phoneNumberId String?
-  verifiedMode  String?
-  tokenEnc      String? // AES-256-GCM encrypted access token (Stage 1)
+  verifiedMode  String? // actual mode after checking is_on_biz_app
+  tokenEnc      String? // AES-256-GCM encrypted access token (persisted FIRST)
+  pinHash       String? // SHA-256 of the 6-digit PIN (full_migration only)
 
-  // Per-step tracking. `steps` is an append-only JSON array of
-  // { event, currentStep, timestamp, errorMessage? } objects.
+  // Mode verification fields from Meta's phone number info.
+  platformType  String?  // "CLOUD_API" | "ON_PREMISE" etc.
+  isOnBizApp    Boolean? // true = number is on WhatsApp Business App
+
+  // Exchange step tracking. Each key is a step name, value is
+  // { status: "done"|"failed", at: ISO, error?: string }.
+  // Steps: token_exchange, resolve_phone, subscribe, register, fetch_info, persist
+  exchangeSteps Json @default("{}")
+
+  // Registration deadline: number must be registered within 14 days of ES
+  // completion or the seller redoes the flow.
+  esCompletedAt DateTime?
+
+  // Session-logging steps from Meta's signup overlay (SUBMIT/PROGRESS/CANCEL/ERROR).
   steps       Json     @default("[]")
   currentStep String?
   lastError   String?

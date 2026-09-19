@@ -8,6 +8,7 @@ import { ControlRouterService } from './control-router.service';
 import { ConversationalComponentsService } from './conversational-components.service';
 import { ConversationWindowService } from './conversation-window.service';
 import { EmbeddedSignupController } from './embedded-signup.controller';
+import { OnboardingService } from './onboarding.service';
 import { OutboundNotificationService } from './outbound-notification.service';
 import { MetaGraphService } from './meta-graph.service';
 import { TemplatesController } from './templates/templates.controller';
@@ -56,6 +57,7 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     ConversationWindowService,
     OutboundNotificationService,
     ConversationalComponentsService,
+    OnboardingService,
   ],
   // Other modules can reuse the Meta wrapper / templates service / events
   // recorder without re-importing the controllers.
