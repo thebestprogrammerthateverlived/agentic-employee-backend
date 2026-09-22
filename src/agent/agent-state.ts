@@ -37,6 +37,9 @@ export interface AgentState {
   aiGreeting?: string;
   faq?: Record<string, string>;
   customInstructions?: string;
+  /** Per-number language pin. "auto" = mirror customer's language; anything else
+   *  (e.g. "es", "fr") pins the agent's reply language. */
+  language: string;
   productCategories: string[];
   intent?: 'browse' | 'purchase' | 'payment_query' | 'general' | 'escalate';
   cartItems: CartItem[];
@@ -63,6 +66,7 @@ export function createInitialState(
     awaitingInput: null,
     turnCount: 0,
     shouldEscalate: false,
+    language: 'auto',
     ...partial,
   };
 }

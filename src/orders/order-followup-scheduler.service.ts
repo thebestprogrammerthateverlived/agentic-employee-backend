@@ -22,7 +22,7 @@ function formatNaira(n: number | string): string {
  * owner (not the customer) sidesteps WhatsApp's marketing-template rules entirely
  * — so it works today with no Meta gating. One nudge per order
  * (`followUpNotifiedAt`). setInterval = single-instance (fine for the always-on
- * Railway service); move to a BullMQ repeatable if the backend ever scales out.
+ * Lightsail instance); move to a BullMQ repeatable if the backend ever scales out.
  */
 @Injectable()
 export class OrderFollowupSchedulerService implements OnModuleInit, OnModuleDestroy {

@@ -310,6 +310,7 @@ export class AgentGraphService {
       aiGreeting: state.aiGreeting,
       faq: state.faq,
       customInstructions: state.customInstructions,
+      language: state.language,
       productCategories: state.productCategories,
       shippingEnabled,
       refundContext: refundCtx ?? undefined,

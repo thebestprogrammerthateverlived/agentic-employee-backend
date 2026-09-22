@@ -12,9 +12,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 
 import { EnvConfig } from '../common/config/env.config';
-import { EncryptionService } from '../common/services/encryption.service';
-import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { WhatsappSendRetryQueue } from '../queue/whatsapp-send-retry.queue';
 import {
   WhatsappPairCooldownException,
@@ -50,6 +49,11 @@ const WA_TENANT_PER_MINUTE = 30;
 const WA_PAIR_COOLDOWN_SECONDS = 6;
 const WA_TENANT_WINDOW_TTL_SECONDS = 70; // > 1 minute, lets the counter expire cleanly
 
+// Coexistence throughput cap: 20 msg/sec to stay compatible with the Business
+// app. Full-migration: 80 msg/sec (Meta default). Our 30/min tenant cap is
+// already tighter than both for MVP. When volume grows, add a per-second
+// limiter keyed by connection mode. For now, document the constraint.
+const WA_COEX_PER_SECOND = 20;
 // Meta error codes that indicate a transient / server-side failure worth
 // retrying the same message on. 131000 ("Something went wrong") and 131016
 // ("Service temporarily unavailable") are Meta's generic transient errors;
@@ -74,6 +78,9 @@ interface SendRateLimitedOptions {
   // card → payment link) where two quick sends to the same customer are expected
   // and correct. The 30/min per-tenant cap still applies.
   bypassPairCooldown?: boolean;
+  // Connection mode for the sending number. Coexistence numbers are capped at
+  // 20 msg/sec (vs 80 for full-migration) to stay compatible with the Business app.
+  connectionMode?: 'COEXISTENCE' | 'FULL_MIGRATION' | null;
 }
 
 /**
@@ -90,10 +97,9 @@ export class WhatsappSenderService {
   private readonly logger = new Logger(WhatsappSenderService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly config: ConfigService<EnvConfig, true>,
-    private readonly encryption: EncryptionService,
     private readonly redis: RedisService,
+    private readonly credResolver: WhatsappCredentialResolver,
     // Optional + forwardRef because QueueModule imports WhatsappModule too.
     // Worker-only contexts may have no retry queue available (we just skip enqueue).
     @Optional()
@@ -102,19 +108,23 @@ export class WhatsappSenderService {
   ) {}
 
   async getTenantContext(businessId: string): Promise<SenderContext> {
-    const biz = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: { whatsappPhoneNumberId: true, whatsappTokenEnc: true },
-    });
-    if (!biz?.whatsappPhoneNumberId || !biz.whatsappTokenEnc) {
+    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
+    if (!creds) {
       throw new NotFoundException(
         `Business ${businessId} has no WhatsApp credentials (P2 onboarding incomplete)`,
       );
     }
-    return {
-      phoneNumberId: biz.whatsappPhoneNumberId,
-      token: this.encryption.decrypt(biz.whatsappTokenEnc),
-    };
+    return { phoneNumberId: creds.phoneNumberId, token: creds.token };
+  }
+
+  async getTenantContextForNumber(phoneNumberId: string): Promise<SenderContext> {
+    const creds = await this.credResolver.getCredentialsForPhoneNumber(phoneNumberId);
+    if (!creds) {
+      throw new NotFoundException(
+        `Phone number ${phoneNumberId} has no WhatsApp credentials`,
+      );
+    }
+    return { phoneNumberId: creds.phoneNumberId, token: creds.token };
   }
 
   getControlContext(): SenderContext {
@@ -357,6 +367,19 @@ export class WhatsappSenderService {
           `[WA_RATE] pair cooldown skip phoneNumberId=${phoneNumberId} customer=${recipient}`,
         );
         throw new WhatsappPairCooldownException();
+      }
+    }
+
+    // (3) Per-second throughput cap — coexistence numbers are limited to 20 msg/sec.
+    if (opts.connectionMode === 'COEXISTENCE') {
+      const secKey = `wa:rate:sec:${phoneNumberId}:${Math.floor(Date.now() / 1000)}`;
+      const secCount = await this.redis.incr(secKey);
+      if (secCount === 1) await this.redis.expire(secKey, 3, 'NX');
+      if (secCount > WA_COEX_PER_SECOND) {
+        this.logger.warn(
+          `[WA_RATE] coexistence per-second cap hit phoneNumberId=${phoneNumberId}`,
+        );
+        throw new WhatsappRateLimitedException();
       }
     }
 

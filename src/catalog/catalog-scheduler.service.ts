@@ -11,7 +11,7 @@ import { CatalogSyncService } from './catalog-sync.service';
  * the JIT reconcile at order time still covers the money-critical moment.
  *
  * NOTE (single-instance assumption): uses setInterval, so it runs once per
- * process. The backend runs always-on as a single Railway service today; if it
+ * process. The backend runs always-on as a single Lightsail instance today; if it
  * ever scales horizontally, move this to a BullMQ repeatable job so it doesn't
  * duplicate on every replica.
  */

@@ -5,10 +5,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
-import { EncryptionService } from '../../common/services/encryption.service';
-import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { MetaGraphService, MetaTemplate } from '../meta-graph.service';
+import { WhatsappCredentialResolver } from '../whatsapp-credential-resolver.service';
 import { CreateTemplateDto } from './dto/create-template.dto';
 
 const LIST_CACHE_TTL_SECONDS = 60;
@@ -18,10 +17,9 @@ export class TemplatesService {
   private readonly logger = new Logger(TemplatesService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly redis: RedisService,
-    private readonly encryption: EncryptionService,
     private readonly meta: MetaGraphService,
+    private readonly credResolver: WhatsappCredentialResolver,
   ) {}
 
   private listCacheKey(businessId: string): string {
@@ -33,23 +31,16 @@ export class TemplatesService {
     await this.redis.del(this.listCacheKey(businessId));
   }
 
-  /** Resolve { wabaId, accessToken } for a tenant or throw NotFound. */
   private async resolveMetaContext(
     businessId: string,
   ): Promise<{ wabaId: string; accessToken: string }> {
-    const biz = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: { whatsappWabaId: true, whatsappTokenEnc: true },
-    });
-    if (!biz?.whatsappWabaId || !biz.whatsappTokenEnc) {
+    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
+    if (!creds) {
       throw new NotFoundException(
         'WhatsApp not connected — finish Embedded Signup to manage templates.',
       );
     }
-    return {
-      wabaId: biz.whatsappWabaId,
-      accessToken: this.encryption.decrypt(biz.whatsappTokenEnc),
-    };
+    return { wabaId: creds.wabaId, accessToken: creds.token };
   }
 
   async listTemplates(businessId: string): Promise<{

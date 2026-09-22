@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { PrismaService } from '../common/services/prisma.service';
 import { ConversationWindowService } from './conversation-window.service';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { SenderContext, WhatsappSenderService } from './whatsapp-sender.service';
 
 /**
@@ -58,6 +59,7 @@ export class OutboundNotificationService {
     private readonly sender: WhatsappSenderService,
     private readonly prisma: PrismaService,
     private readonly window: ConversationWindowService,
+    private readonly credResolver: WhatsappCredentialResolver,
   ) {}
 
   async sendCustomerTransactional(
@@ -112,13 +114,22 @@ export class OutboundNotificationService {
           ]
         : undefined;
 
+    // Stage 4: per-number language overrides the business-level mapping when the
+    // PhoneNumber has an explicit (non-auto) language set. This ensures a
+    // template sent from the Spanish line uses the Spanish template variant.
+    let templateLang = mapping.language ?? 'en_US';
+    const resolved = await this.credResolver.resolveByPhoneNumberId(ctx.phoneNumberId);
+    if (resolved?.config?.language && resolved.config.language !== 'auto') {
+      templateLang = resolved.config.language;
+    }
+
     const res = await this.sender.sendMessageRateLimited(
       ctx.phoneNumberId,
       customerPhone,
       {
         type: 'template',
         templateName: mapping.templateName,
-        language: mapping.language ?? 'en_US',
+        language: templateLang,
         components,
       },
       { ctx, businessId },

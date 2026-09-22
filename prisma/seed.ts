@@ -50,6 +50,7 @@ async function main() {
     data: {
       isLive: true,
       onboardingStatus: 'LIVE',
+      onboardingPath: 'NEW',
       businessName: 'DrippyHub NG',
       aiTone: 'friendly and streetwise',
       aiGreeting: 'Yo! Welcome to DrippyHub 🔥 What can I help you find today?',

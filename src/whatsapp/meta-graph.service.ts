@@ -351,6 +351,34 @@ export class MetaGraphService {
   }
 
   /**
+   * POST /{phone_number_id}/smb_app_data — trigger coexistence sync.
+   * sync_type: "smb_app_state_sync" (contacts) or "history".
+   * Each is callable EXACTLY ONCE per number — re-call requires offboard + re-signup.
+   * Returns a request_id used to correlate async webhook responses.
+   * Ref: developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/
+   */
+  async triggerSmbSync(
+    phoneNumberId: string,
+    syncType: 'smb_app_state_sync' | 'history',
+    accessToken: string,
+  ): Promise<{ requestId: string }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(phoneNumberId)}/smb_app_data`;
+    const data = await this.request<{ messaging_product: string; request_id: string }>(
+      url,
+      accessToken,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          sync_type: syncType,
+        }),
+      },
+    );
+    return { requestId: data.request_id };
+  }
+
+  /**
    * DELETE /{waba_id}/subscribed_apps — opposite of subscribeApp. Used on
    * tenant disconnect so Meta stops sending us inbound events.
    */
@@ -625,6 +653,56 @@ export class MetaGraphService {
     const ct = res.headers.get('content-type') ?? '';
     if (!ct.includes('application/json')) return undefined as T;
     return res.json() as Promise<T>;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stage 5 — BSP migration helpers.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * POST /{WABA_ID}/set_solution_migration_intent — declare intent to migrate
+   * a seller's WABA from another MPS partner to our platform.
+   * Ref: developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/support/migrating-customers-off-solutions-via-embedded-signup/
+   */
+  async setSolutionMigrationIntent(
+    wabaId: string,
+    appId: string,
+    accessToken: string,
+  ): Promise<{ migrationIntentId: string }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(wabaId)}/set_solution_migration_intent`;
+    const data = await this.request<{ migration_intent_id: string }>(
+      url,
+      accessToken,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_id: appId }),
+      },
+    );
+    return { migrationIntentId: data.migration_intent_id };
+  }
+
+  /**
+   * GET /{WABA_ID}/solutions — list solution partner apps attached to a WABA.
+   * Used to detect MPS (Case 1) vs shared-WABA (Case 2) before migration.
+   * Ref: developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/multi-partner-solutions/
+   */
+  async getWabaSolutions(
+    wabaId: string,
+    accessToken: string,
+  ): Promise<{
+    data: Array<{
+      app: { id: string; name?: string; link?: string };
+      id?: string;
+    }>;
+  }> {
+    const url = `${this.baseUrl()}/${encodeURIComponent(wabaId)}/solutions`;
+    return this.request<{
+      data: Array<{
+        app: { id: string; name?: string; link?: string };
+        id?: string;
+      }>;
+    }>(url, accessToken, { method: 'GET' });
   }
 
   private parseMetaError(body: string): string | null {

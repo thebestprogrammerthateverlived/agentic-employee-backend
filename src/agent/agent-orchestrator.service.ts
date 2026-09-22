@@ -100,6 +100,14 @@ export class AgentOrchestratorService {
     conversationId: string;
     messageContent: string;
     messageType: string;
+    /** Per-number config from the tenant resolver (Stage 4). When set, these
+     *  override Business-level aiTone/aiGreeting/customInstructions/language. */
+    phoneConfig?: {
+      language: string;
+      greeting: string | null;
+      tone: string | null;
+      customInstructions: string | null;
+    };
   }): Promise<{
     responseText: string;
     responseType: AgentState['responseType'];
@@ -107,7 +115,7 @@ export class AgentOrchestratorService {
      * sending edge renders these for whichever channel this turn is on. */
     richMessages?: AgentReply[];
   }> {
-    const { businessId, channel, customerRef, customerPhone, conversationId, messageContent, messageType } =
+    const { businessId, channel, customerRef, customerPhone, conversationId, messageContent, messageType, phoneConfig } =
       params;
 
     const business = await this.prisma.business.findUniqueOrThrow({
@@ -121,6 +129,13 @@ export class AgentOrchestratorService {
         isLive: true,
       },
     });
+
+    // Per-number overrides (Stage 4): PhoneNumber config wins when set, else
+    // falls back to the Business-level value. `language` defaults to "auto".
+    const effectiveTone = phoneConfig?.tone ?? business.aiTone;
+    const effectiveGreeting = phoneConfig?.greeting ?? business.aiGreeting;
+    const effectiveCustomInstructions = phoneConfig?.customInstructions ?? business.customInstructions;
+    const effectiveLanguage = phoneConfig?.language ?? 'auto';
 
     if (!business.isLive) {
       return {
@@ -242,10 +257,11 @@ export class AgentOrchestratorService {
         currentMessage: messageContent,
         messageType,
         businessName: business.businessName,
-        aiTone: business.aiTone,
-        aiGreeting: business.aiGreeting ?? undefined,
+        aiTone: effectiveTone,
+        aiGreeting: effectiveGreeting ?? undefined,
         faq: business.faq as Record<string, string> | undefined,
-        customInstructions: business.customInstructions ?? undefined,
+        customInstructions: effectiveCustomInstructions ?? undefined,
+        language: effectiveLanguage,
         productCategories: categories,
       });
 
@@ -271,8 +287,9 @@ export class AgentOrchestratorService {
       state.customerRef = customerRef;
       state.productCategories = categories;
       state.businessName = business.businessName;
-      state.aiTone = business.aiTone;
-      state.customInstructions = business.customInstructions ?? undefined;
+      state.aiTone = effectiveTone;
+      state.customInstructions = effectiveCustomInstructions ?? undefined;
+      state.language = effectiveLanguage;
     }
 
     state.turnCount += 1;

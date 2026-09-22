@@ -1,9 +1,28 @@
+/** Map a per-number language setting to the appropriate prompt instruction. */
+function buildLanguageInstruction(language?: string): string {
+  if (!language || language === 'auto') {
+    return 'Always reply in the SAME language the customer used (including Pidgin, Yoruba, Hausa, Igbo).';
+  }
+  const LANG_NAMES: Record<string, string> = {
+    en: 'English', es: 'Spanish', fr: 'French', pt: 'Portuguese',
+    ar: 'Arabic', de: 'German', it: 'Italian', nl: 'Dutch',
+    ha: 'Hausa', ig: 'Igbo', yo: 'Yoruba', pcm: 'Nigerian Pidgin',
+    sw: 'Swahili', zh: 'Chinese', ja: 'Japanese', ko: 'Korean',
+    hi: 'Hindi', ru: 'Russian', tr: 'Turkish',
+  };
+  const name = LANG_NAMES[language.toLowerCase()] ?? language;
+  return `Always reply in ${name}. Even if the customer writes in a different language, your responses MUST be in ${name}.`;
+}
+
 export function buildSystemPrompt(ctx: {
   businessName: string;
   aiTone: string;
   aiGreeting?: string;
   faq?: Record<string, string>;
   customInstructions?: string;
+  /** Per-number language pin. "auto" mirrors customer language; explicit code
+   *  (e.g. "es", "fr", "en") pins the agent's reply language. */
+  language?: string;
   productCategories: string[];
   shippingEnabled?: boolean;
   refundContext?: {
@@ -17,7 +36,7 @@ export function buildSystemPrompt(ctx: {
   parts.push(
     `You are the sales assistant for ${ctx.businessName}. Tone: ${ctx.aiTone}.`,
     'Help customers find products, check stock, and complete purchases.',
-    'Always reply in the SAME language the customer used (including Pidgin, Yoruba, Hausa, Igbo).',
+    buildLanguageInstruction(ctx.language),
     '',
     'CRITICAL RULES:',
     '- NEVER state product names, prices, or stock not returned by a tool.',

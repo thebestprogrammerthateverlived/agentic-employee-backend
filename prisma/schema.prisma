@@ -26,10 +26,15 @@ datasource db {
 
 enum OnboardingStatus {
   REGISTERED
-  BRAND_SET
   WA_VERIFIED
-  INVENTORY_CONNECTED
+  WA_CONNECTED
   LIVE
+}
+
+enum OnboardingPath {
+  NEW
+  COEXISTENCE
+  MIGRATION
 }
 
 enum ConversationStatus {
@@ -89,6 +94,7 @@ enum PauseReason {
   HUMAN_REQUEST
   REFUND_ESCALATION
   OWNER_MANUAL
+  OWNER_REPLIED_ON_DEVICE
 }
 
 enum SenderRole {
@@ -132,6 +138,15 @@ enum NotificationType {
   SECURITY_ALERT
   // Re-engagement: nudge the business to follow up (call/email) on an unpaid order.
   ORDER_FOLLOWUP
+  // Stage 5 — BSP migration notifications.
+  MIGRATION_COMPLETE
+  MIGRATION_TEMPLATES_REPORT
+  // Stage 6 — lifecycle webhooks + reconciliation.
+  QUALITY_DEGRADED
+  NAME_REJECTED
+  ACCOUNT_REVIEW_REJECTED
+  CAPABILITY_CHANGED
+  RECONCILIATION_ALERT
 }
 
 enum NotificationChannel {
@@ -148,6 +163,11 @@ enum NotificationStatus {
 enum WhatsappConnectionMode {
   COEXISTENCE
   FULL_MIGRATION
+}
+
+enum MigrationCase {
+  MPS
+  SHARED_WABA
 }
 
 // ---------- Organization (1 business each in MVP; org model is Phase 2) ----------
@@ -323,6 +343,7 @@ model Business {
   aiFollowupEnabled Boolean @default(false)
 
   onboardingStatus OnboardingStatus @default(REGISTERED)
+  onboardingPath   OnboardingPath   @default(NEW)
   isLive           Boolean          @default(false) // gated by §5.10
 
   products            Product[]
@@ -333,7 +354,20 @@ model Business {
   refundRequests      RefundRequest[]
   controlSession      PlatformControlSession?
   merchantIntegration MerchantIntegration?
+  // Coexistence disconnection tracking (Stage 2). Persisted so we know whether
+  // to prompt reconnect vs stop trying, and whether the user or Meta initiated.
+  lastDisconnectionReason      String?
+  lastDisconnectionInitiatedBy String?
+  lastDisconnectedAt           DateTime?
+
+  // Stage 5 — records which BSP this seller migrated from (if any).
+  migratedFromProvider String?
+
   onboardingAttempts  OnboardingAttempt[]
+  migrationAttempts   MigrationAttempt[]
+  coexistenceSyncs    CoexistenceSync[]
+  businessContacts    BusinessContact[]
+  whatsappAccounts    WhatsappAccount[]
   createdAt           DateTime                @default(now())
   updatedAt           DateTime                @updatedAt
 }
@@ -388,6 +422,171 @@ model OnboardingAttempt {
   completedAt DateTime?
 
   @@index([businessId, createdAt])
+}
+
+// ---------- Coexistence sync (Stage 2) ----------
+//
+// Tracks the one-shot smb_app_data sync for coexistence onboardings. Each
+// sync_type (contacts, history) is callable exactly once — re-call requires
+// offboard + re-signup. A Redis SET NX claim PLUS the persisted flag guards
+// against double-firing. The 24h deadline is from onboarding completion.
+
+model CoexistenceSync {
+  id             String   @id @default(cuid())
+  businessId     String
+  business       Business @relation(fields: [businessId], references: [id])
+  phoneNumberId  String
+
+  contactsSyncRequestId String?
+  contactsSyncFired     Boolean  @default(false)
+  contactsSyncDone      Boolean  @default(false)
+
+  historySyncRequestId  String?
+  historySyncFired      Boolean  @default(false)
+  historySyncDone       Boolean  @default(false)
+  historyDeclined       Boolean  @default(false)
+
+  historyPhase0Progress Int @default(0)
+  historyPhase1Progress Int @default(0)
+  historyPhase2Progress Int @default(0)
+
+  syncStartedAt  DateTime?
+  syncDeadlineAt DateTime?
+  completedAt    DateTime?
+  failedAt       DateTime?
+  failedReason   String?
+
+  createdAt DateTime @default(now())
+
+  @@index([businessId])
+  @@index([phoneNumberId])
+}
+
+// ---------- Business contacts (coexistence smb_app_state_sync) ----------
+//
+// Contacts synced from the seller's WhatsApp Business App phone. Updated
+// continuously as the seller edits contacts on their device.
+
+model BusinessContact {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id])
+
+  waPhone    String
+  fullName   String?
+  firstName  String?
+  syncedAt   DateTime @default(now())
+  removedAt  DateTime?
+
+  @@unique([businessId, waPhone])
+  @@index([businessId])
+}
+
+// ---------- Migration attempt (Stage 5 — BSP migration) ----------
+//
+// Tracks a seller migrating from another BSP. Two cases: MPS (Multi-Partner
+// Solution, requires migration intent) and SHARED_WABA (shared WABA, no intent).
+// The common ES exchange tail is handled by OnboardingService and linked via
+// onboardingAttemptId. Template reconciliation and billing confirmation are
+// migration-specific post-steps.
+
+model MigrationAttempt {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id])
+
+  migrationCase MigrationCase
+
+  sourceWabaId   String?
+  sourceProvider String?
+
+  // MPS only: returned by POST /{WABA_ID}/set_solution_migration_intent.
+  migrationIntentId String?
+
+  // Snapshot of the WABA's solutions list for audit.
+  solutionsList Json?
+
+  twoSvDisabledConfirmedAt DateTime?
+  billingConfirmedAt       DateTime?
+
+  // Soft FK to the OnboardingAttempt created when the ES exchange runs.
+  onboardingAttemptId String?
+
+  // Template reconciliation report: { total, survived, inReview, rejected }.
+  templateReport Json?
+
+  // pending → intent_set → es_waiting → onboarding → templates_checked → completed | failed
+  status    String   @default("pending")
+  lastError String?
+
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([businessId, createdAt])
+}
+
+// ---------- WhatsApp Account + Phone Number (Stage 3 schema refactor) ----------
+//
+// Models the real Meta hierarchy: business portfolio → WABA → phone numbers.
+// The access token belongs at the WABA level (WhatsappAccount), not per-number.
+// PhoneNumber is the routing key for tenant resolution. Per-number config
+// (language, greeting, tone, customInstructions) enables multi-number sellers
+// in Stage 4.
+//
+// The old Business.whatsapp* columns remain in place for dual-read fallback
+// (flag PHONE_NUMBER_SCHEMA_ENABLED). They are dropped in a later migration
+// after the flag has soaked in production.
+
+model WhatsappAccount {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id])
+
+  wabaId                   String                  @unique
+  ownerBusinessPortfolioId String?
+  tokenEnc                 String // AES-256-GCM encrypted long-lived token
+  subscribedAt             DateTime?
+  connectionMode           WhatsappConnectionMode?
+  maxPhoneNumbers              Int                     @default(2)
+  accountReviewStatus          String?
+  messagingLimitTier           String?
+  maxDailyConversationPerPhone Int?
+  createdAt                    DateTime                @default(now())
+  updatedAt                    DateTime                @updatedAt
+
+  phoneNumbers PhoneNumber[]
+
+  @@index([businessId])
+}
+
+model PhoneNumber {
+  id                 String           @id @default(cuid())
+  whatsappAccountId  String
+  whatsappAccount    WhatsappAccount  @relation(fields: [whatsappAccountId], references: [id])
+
+  phoneNumberId      String           @unique // Meta's phone_number_id — routing key
+  displayPhone       String?
+  displayName        String?
+  metaPinHash        String?
+  platformType       String?
+  isOnBizApp         Boolean?
+  qualityRating      String?
+  status             String?
+  throughputLevel    String?
+  language           String           @default("auto")
+  greeting           String?
+  tone               String?
+  customInstructions String?
+  codeVerificationStatus String?
+  nameReviewStatus       String?
+  lastReconciledAt       DateTime?
+  isPrimary              Boolean          @default(true)
+  registeredAt           DateTime?
+  connectedAt            DateTime?
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+
+  @@index([whatsappAccountId])
 }
 
 // ---------- Merchant backend integration (website actions) ----------
@@ -564,6 +763,10 @@ model Conversation {
   // the right field for anything that genuinely needs to reach a phone (Meta
   // sends, receipts, order records); guard for null before using it.
   customerPhone         String?
+  // Stage 4: which number this conversation came in on. Nullable for WEB
+  // conversations. WHATSAPP conversations always set this so the agent loads
+  // the per-number config (language, greeting, tone).
+  phoneNumberId         String?
   customerName          String?
   status                ConversationStatus @default(AI_HANDLING)
   escalatedAt           DateTime?
@@ -589,13 +792,15 @@ model Conversation {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  // Identity is (business, channel, ref) — NOT the phone. Replaces the old
-  // [businessId, customerPhone] unique, which made a phone number mandatory.
-  @@unique([businessId, channel, customerRef])
+  // Stage 4: identity is (business, channel, ref, phoneNumberId). WHATSAPP
+  // conversations always set phoneNumberId so the agent loads per-number config.
+  // WEB conversations leave it null. An additional partial unique index in the
+  // migration handles the NULL case (PostgreSQL treats NULLs as distinct in
+  // @@unique, so the WEB dedup needs a separate WHERE phoneNumberId IS NULL index).
+  @@unique([businessId, channel, customerRef, phoneNumberId])
   @@index([businessId, status])
-  // customerPhone is no longer part of a unique index but is still filtered on
-  // (owner recall search, receipts); keep it indexed so those stay fast.
   @@index([businessId, customerPhone])
+  @@index([phoneNumberId])
 }
 
 // ---------- Message ----------

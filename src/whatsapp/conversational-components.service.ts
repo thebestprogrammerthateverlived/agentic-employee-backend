@@ -2,10 +2,9 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { EnvConfig } from '../common/config/env.config';
-import { EncryptionService } from '../common/services/encryption.service';
-import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
 import { MetaGraphService } from './meta-graph.service';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import {
   CUSTOMER_COMMANDS,
   CUSTOMER_ICE_BREAKERS,
@@ -32,16 +31,12 @@ export class ConversationalComponentsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ConversationalComponentsService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly config: ConfigService<EnvConfig, true>,
-    private readonly encryption: EncryptionService,
+    private readonly credResolver: WhatsappCredentialResolver,
     private readonly redis: RedisService,
     private readonly metaGraph: MetaGraphService,
   ) {}
 
-  // Runs AFTER every onModuleInit (so RedisService has already connected — doing
-  // this in onModuleInit races RedisService.connect() and crashes boot). Also
-  // fire-and-forget so we never block startup on Meta reachability.
   onApplicationBootstrap(): void {
     void this.bootstrap().catch((err) =>
       this.logger.warn(`conversational-components bootstrap failed: ${err.message}`),
@@ -78,25 +73,17 @@ export class ConversationalComponentsService implements OnApplicationBootstrap {
 
   /** Customer-facing commands on every connected tenant number. */
   async configureAllTenants(): Promise<void> {
-    const tenants = await this.prisma.business.findMany({
-      where: {
-        whatsappPhoneNumberId: { not: null },
-        whatsappTokenEnc: { not: null },
-      },
-      select: { id: true },
-    });
-    for (const t of tenants) {
-      await this.configureTenant(t.id).catch((err) => {
+    const ids = await this.credResolver.listConnectedBusinessIds();
+    for (const id of ids) {
+      await this.configureTenant(id).catch((err) => {
         const msg = (err as Error).message;
-        // Seed / not-yet-connected tenants with placeholder tokens 401 here —
-        // expected noise, so log at debug. Surface only real failures.
         if (/access token|oauth|\b190\b/i.test(msg)) {
           this.logger.debug(
-            `[conv-components] tenant ${t.id} skipped (no valid WhatsApp token)`,
+            `[conv-components] tenant ${id} skipped (no valid WhatsApp token)`,
           );
         } else {
           this.logger.warn(
-            `[conv-components] tenant ${t.id} config failed: ${msg}`,
+            `[conv-components] tenant ${id} config failed: ${msg}`,
           );
         }
       });
@@ -105,19 +92,15 @@ export class ConversationalComponentsService implements OnApplicationBootstrap {
 
   /** Configure one tenant's customer-facing commands (call on connect too). */
   async configureTenant(businessId: string): Promise<void> {
-    const biz = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: { whatsappPhoneNumberId: true, whatsappTokenEnc: true },
-    });
-    if (!biz?.whatsappPhoneNumberId || !biz.whatsappTokenEnc) return;
-    if (await this.alreadyDone(biz.whatsappPhoneNumberId)) return;
-    const token = this.encryption.decrypt(biz.whatsappTokenEnc);
-    await this.metaGraph.setConversationalComponents(biz.whatsappPhoneNumberId, token, {
+    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
+    if (!creds) return;
+    if (await this.alreadyDone(creds.phoneNumberId)) return;
+    await this.metaGraph.setConversationalComponents(creds.phoneNumberId, creds.token, {
       commands: CUSTOMER_COMMANDS,
       prompts: CUSTOMER_ICE_BREAKERS,
       enableWelcomeMessage: false,
     });
-    await this.markDone(biz.whatsappPhoneNumberId);
+    await this.markDone(creds.phoneNumberId);
     this.logger.log(`[conv-components] configured tenant ${businessId} commands`);
   }
 

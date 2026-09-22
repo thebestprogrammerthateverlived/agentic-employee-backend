@@ -9,6 +9,7 @@ import { compare, hash } from 'bcryptjs';
 import { randomInt } from 'node:crypto';
 
 import { EmailService } from '../common/services/email.service';
+import { OnboardingStateMachineService } from '../common/services/onboarding-state-machine.service';
 import { PrismaService } from '../common/services/prisma.service';
 
 const CODE_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
@@ -31,6 +32,7 @@ export class OnboardingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly email: EmailService,
+    private readonly stateMachine: OnboardingStateMachineService,
   ) {}
 
   async startVerification(businessId: string): Promise<{ sent: true }> {
@@ -91,7 +93,11 @@ export class OnboardingService {
   async confirmVerification(businessId: string, code: string): Promise<{ verified: true }> {
     const business = await this.prisma.business.findUniqueOrThrow({
       where: { id: businessId },
-      select: { ownerWaVerifyCodeHash: true, ownerWhatsappVerified: true },
+      select: {
+        ownerWaVerifyCodeHash: true,
+        ownerWhatsappVerified: true,
+        onboardingStatus: true,
+      },
     });
 
     if (business.ownerWhatsappVerified) {
@@ -114,23 +120,34 @@ export class OnboardingService {
       throw new UnauthorizedException('Invalid code');
     }
 
-    await this.prisma.business.update({
-      where: { id: businessId },
-      data: {
-        ownerWhatsappVerified: true,
-        onboardingStatus: 'WA_VERIFIED',
-        ownerWaVerifyCodeHash: null,
-        // P9: isLive is now gated by the setup-fee activation step
-        // (PaymentAccountService.startSetupFeeCheckout → markSetupFeePaidByTxRef
-        // flips it). Email verification proves identity only; the seller still
-        // has to click "Pay & Activate" once (waived in launch promos via
-        // SETUP_FEE_WAIVED, which short-circuits to immediate activation).
-      },
-    });
+    const currentStatus = business.onboardingStatus as string;
 
-    this.logger.log(
-      `Business ${businessId} email-verified (identity); awaiting setup-fee activation`,
-    );
+    if (
+      this.stateMachine.isAtLeast(
+        currentStatus as 'REGISTERED' | 'WA_VERIFIED' | 'WA_CONNECTED' | 'LIVE',
+        'WA_CONNECTED',
+      )
+    ) {
+      // 7.6: mid-way entry — seller already connected WhatsApp (e.g. migration
+      // path). Set the boolean without moving the status backward.
+      await this.prisma.business.update({
+        where: { id: businessId },
+        data: { ownerWhatsappVerified: true, ownerWaVerifyCodeHash: null },
+      });
+      this.logger.log(
+        `Business ${businessId} email-verified (mid-way entry at ${currentStatus}); status unchanged`,
+      );
+    } else {
+      await this.stateMachine.transition(businessId, 'WA_VERIFIED');
+      await this.prisma.business.update({
+        where: { id: businessId },
+        data: { ownerWhatsappVerified: true, ownerWaVerifyCodeHash: null },
+      });
+      this.logger.log(
+        `Business ${businessId} email-verified (identity); awaiting WhatsApp connect`,
+      );
+    }
+
     return { verified: true };
   }
 }

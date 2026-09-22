@@ -13,27 +13,37 @@ import {
   WhatsappStatusPayload,
   WhatsappStatusService,
 } from './whatsapp-status.service';
+import { CoexistenceService } from './coexistence/coexistence.service';
 
-/**
- * Dashboard endpoints for the WhatsApp number status panel.
- *
- * `GET /whatsapp/status` powers the panel itself (polled every 30s by the FE).
- * `POST /whatsapp/disconnect` calls Meta to unsubscribe, then clears local
- * credentials. The seller can reconnect via Embedded Signup afterwards.
- *
- * Both routes are JwtAuthGuard-scoped — businessId comes from the JWT, never
- * from the request body.
- */
 @Controller('whatsapp')
 @UseGuards(JwtAuthGuard)
 export class WhatsappStatusController {
-  constructor(private readonly status: WhatsappStatusService) {}
+  constructor(
+    private readonly status: WhatsappStatusService,
+    private readonly coexistence: CoexistenceService,
+  ) {}
 
   @Get('status')
   getStatus(
     @CurrentUser('businessId') businessId: string,
   ): Promise<WhatsappStatusPayload> {
     return this.status.getStatus(businessId);
+  }
+
+  @Get('coexistence-sync')
+  async getCoexistenceSync(
+    @CurrentUser('businessId') businessId: string,
+  ) {
+    const sync = await this.coexistence.getActiveSyncForBusiness(businessId);
+    if (!sync) return { active: false };
+    return {
+      active: true,
+      contactsDone: sync.contactsSyncDone,
+      historyDone: sync.historySyncDone,
+      historyDeclined: sync.historyDeclined,
+      startedAt: sync.syncStartedAt?.toISOString() ?? null,
+      deadlineAt: sync.syncDeadlineAt?.toISOString() ?? null,
+    };
   }
 
   @Post('disconnect')

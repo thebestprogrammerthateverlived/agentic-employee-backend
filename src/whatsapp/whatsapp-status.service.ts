@@ -2,9 +2,11 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 
 import { EncryptionService } from '../common/services/encryption.service';
+import { OnboardingStateMachineService } from '../common/services/onboarding-state-machine.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
 import { MetaGraphService } from './meta-graph.service';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 
 const META_INFO_CACHE_TTL_S = 60;
 const LAST_WEBHOOK_TTL_S = 7 * 24 * 60 * 60; // 7d, matches Meta retention
@@ -48,6 +50,8 @@ export class WhatsappStatusService {
     private readonly redis: RedisService,
     private readonly encryption: EncryptionService,
     private readonly meta: MetaGraphService,
+    private readonly credResolver: WhatsappCredentialResolver,
+    private readonly stateMachine: OnboardingStateMachineService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -67,19 +71,9 @@ export class WhatsappStatusService {
   // Status panel main entry point.
   // ---------------------------------------------------------------------------
   async getStatus(businessId: string): Promise<WhatsappStatusPayload> {
-    const business = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: {
-        whatsappPhoneNumberId: true,
-        whatsappTokenEnc: true,
-        whatsappWabaId: true,
-        whatsappDisplayPhone: true,
-        whatsappDisplayName: true,
-        whatsappConnectionMode: true,
-      },
-    });
+    const si = await this.credResolver.getStatusInfoForBusiness(businessId);
 
-    if (!business?.whatsappPhoneNumberId || !business.whatsappTokenEnc) {
+    if (!si.phoneNumberId || !si.tokenEnc) {
       return {
         connected: false,
         phoneNumber: null,
@@ -94,6 +88,12 @@ export class WhatsappStatusService {
       };
     }
 
+    const displayBiz = {
+      whatsappDisplayPhone: si.displayPhone,
+      whatsappDisplayName: si.displayName,
+      whatsappConnectionMode: si.connectionMode,
+    };
+
     const lastWebhookAt = await this.redis.get(this.lastWebhookKey(businessId));
 
     // Try cache first.
@@ -102,7 +102,7 @@ export class WhatsappStatusService {
     if (cached) {
       try {
         const info = JSON.parse(cached) as MetaCachedInfo;
-        return this.toPayload(info, lastWebhookAt, business, true);
+        return this.toPayload(info, lastWebhookAt, displayBiz, true);
       } catch {
         // fall through to a live fetch
       }
@@ -111,11 +111,8 @@ export class WhatsappStatusService {
     // Live fetch (fail-soft: if Meta is down we still return what we have
     // from our local DB cache so the panel renders rather than 502s).
     try {
-      const token = this.encryption.decrypt(business.whatsappTokenEnc);
-      const info = await this.meta.getPhoneNumberInfo(
-        business.whatsappPhoneNumberId,
-        token,
-      );
+      const token = this.encryption.decrypt(si.tokenEnc);
+      const info = await this.meta.getPhoneNumberInfo(si.phoneNumberId, token);
       const flat: MetaCachedInfo = {
         display_phone_number: info.display_phone_number ?? null,
         verified_name: info.verified_name ?? null,
@@ -129,7 +126,7 @@ export class WhatsappStatusService {
         'EX',
         META_INFO_CACHE_TTL_S,
       );
-      return this.toPayload(flat, lastWebhookAt, business, false);
+      return this.toPayload(flat, lastWebhookAt, displayBiz, false);
     } catch (err) {
       this.logger.warn(
         `Meta phone-number fetch failed for business=${businessId}: ${
@@ -138,15 +135,15 @@ export class WhatsappStatusService {
       );
       return {
         connected: true,
-        phoneNumber: business.whatsappDisplayPhone,
-        displayName: business.whatsappDisplayName,
-        verifiedName: business.whatsappDisplayName,
+        phoneNumber: si.displayPhone,
+        displayName: si.displayName,
+        verifiedName: si.displayName,
         qualityRating: null,
         status: null,
         throughput: null,
         lastWebhookAt,
         metaCached: false,
-        connectionMode: mapConnectionMode(business.whatsappConnectionMode),
+        connectionMode: mapConnectionMode(si.connectionMode),
       };
     }
   }
@@ -157,45 +154,58 @@ export class WhatsappStatusService {
   // so the seller can re-onboard. The unsubscribe failure is logged.
   // ---------------------------------------------------------------------------
   async disconnect(businessId: string): Promise<{ success: true }> {
-    const business = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: {
-        whatsappTokenEnc: true,
-        whatsappWabaId: true,
-        whatsappConnectionMode: true,
-      },
-    });
-    if (!business) throw new NotFoundException('Business not found');
+    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
 
-    // Coexistence numbers cannot be deregistered via the API — the business
-    // must disconnect from the WhatsApp Business App itself. We still clear
-    // local credentials so the platform stops processing messages.
-    const isCoexistence = business.whatsappConnectionMode === 'COEXISTENCE';
-    if (!isCoexistence && business.whatsappTokenEnc && business.whatsappWabaId) {
-      const token = this.encryption.decrypt(business.whatsappTokenEnc);
-      await this.meta.unsubscribeApp({
-        wabaId: business.whatsappWabaId,
-        accessToken: token,
+    if (!creds) {
+      const bizExists = await this.prisma.business.findUnique({
+        where: { id: businessId },
+        select: { id: true },
       });
+      if (!bizExists) throw new NotFoundException('Business not found');
     }
 
-    await this.prisma.business.update({
-      where: { id: businessId },
-      data: {
-        whatsappPhoneNumberId: null,
-        whatsappTokenEnc: null,
-        whatsappWabaId: null,
-        whatsappBusinessId: null,
-        whatsappDisplayPhone: null,
-        whatsappDisplayName: null,
-        whatsappMetaPinHash: null,
-        whatsappConnectedAt: null,
-        whatsappConnectionMode: null,
-        // Stop the agent from trying to send. The setup-fee gate stays paid;
-        // this is purely about the WhatsApp surface.
-        isLive: false,
-      },
-    });
+    if (creds) {
+      const isCoexistence = creds.connectionMode === 'COEXISTENCE';
+      if (!isCoexistence) {
+        const token = creds.token;
+        await this.meta.unsubscribeApp({
+          wabaId: creds.wabaId,
+          accessToken: token,
+        });
+      }
+    }
+
+    // Determine the correct onboarding fallback state before clearing creds.
+    const disconnectTarget =
+      await this.stateMachine.transitionOnDisconnect(businessId);
+
+    // Dual-write: clear legacy Business columns AND delete new-schema rows.
+    await this.prisma.$transaction([
+      this.prisma.business.update({
+        where: { id: businessId },
+        data: {
+          whatsappPhoneNumberId: null,
+          whatsappTokenEnc: null,
+          whatsappWabaId: null,
+          whatsappBusinessId: null,
+          whatsappDisplayPhone: null,
+          whatsappDisplayName: null,
+          whatsappMetaPinHash: null,
+          whatsappConnectedAt: null,
+          whatsappConnectionMode: null,
+          isLive: false,
+          onboardingStatus: disconnectTarget,
+        },
+      }),
+      this.prisma.phoneNumber.deleteMany({
+        where: {
+          whatsappAccount: { businessId },
+        },
+      }),
+      this.prisma.whatsappAccount.deleteMany({
+        where: { businessId },
+      }),
+    ]);
 
     await Promise.all([
       this.redis.del(this.metaCacheKey(businessId)),
@@ -203,6 +213,26 @@ export class WhatsappStatusService {
     ]);
 
     return { success: true };
+  }
+
+  /**
+   * Record disconnection metadata on the Business. Called by the coexistence
+   * webhook handler when account_update fires with disconnection_info, BEFORE
+   * the actual disconnect() clears credentials.
+   */
+  async recordDisconnection(
+    businessId: string,
+    reason: string,
+    initiatedBy: string,
+  ): Promise<void> {
+    await this.prisma.business.update({
+      where: { id: businessId },
+      data: {
+        lastDisconnectionReason: reason,
+        lastDisconnectionInitiatedBy: initiatedBy,
+        lastDisconnectedAt: new Date(),
+      },
+    });
   }
 
   // ---------------------------------------------------------------------------

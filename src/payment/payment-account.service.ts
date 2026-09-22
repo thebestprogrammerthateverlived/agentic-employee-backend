@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { compare } from 'bcryptjs';
 
 import { EnvConfig } from '../common/config/env.config';
+import { OnboardingStateMachineService } from '../common/services/onboarding-state-machine.service';
 import { PrismaService } from '../common/services/prisma.service';
 import type { CreateSubaccountDto } from './dto/create-subaccount.dto';
 import type { ResolveAccountDto } from './dto/resolve-account.dto';
@@ -38,6 +39,7 @@ export class PaymentAccountService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<EnvConfig, true>,
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
+    private readonly stateMachine: OnboardingStateMachineService,
   ) {}
 
   private async setupFeeFor(country?: string | null): Promise<SetupFee> {
@@ -340,13 +342,31 @@ export class PaymentAccountService {
   }
 
   private async activate(businessId: string): Promise<void> {
-    await this.prisma.business.update({
+    const biz = await this.prisma.business.findUniqueOrThrow({
       where: { id: businessId },
-      data: {
-        isLive: true,
-        setupFeePaidAt: new Date(),
-        onboardingStatus: 'LIVE',
-      },
+      select: { onboardingStatus: true, isLive: true },
     });
+
+    if (biz.isLive) return;
+
+    if (biz.onboardingStatus === 'WA_CONNECTED') {
+      // Normal path: WhatsApp connected, now activate.
+      await this.stateMachine.transition(businessId, 'LIVE');
+      await this.prisma.business.update({
+        where: { id: businessId },
+        data: { isLive: true, setupFeePaidAt: new Date() },
+      });
+    } else {
+      // 7.4: Setup fee arrived before WhatsApp connection. Record the payment
+      // but defer activation — the ES persist step will auto-promote to LIVE
+      // when it sees setupFeePaidAt is already set.
+      await this.prisma.business.update({
+        where: { id: businessId },
+        data: { setupFeePaidAt: new Date() },
+      });
+      this.logger.warn(
+        `Setup fee paid but business ${businessId} is at ${biz.onboardingStatus}, not WA_CONNECTED. Activation deferred until WhatsApp connects.`,
+      );
+    }
   }
 }

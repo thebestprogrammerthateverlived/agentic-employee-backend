@@ -43,24 +43,30 @@ export class WidgetService {
    * the seller's inbox would be unreadable.
    */
   async ensureConversation(businessId: string, visitorId: string): Promise<string> {
-    const conversation = await this.prisma.conversation.upsert({
-      where: {
-        businessId_channel_customerRef: {
-          businessId,
-          channel: 'WEB',
-          customerRef: visitorId,
-        },
-      },
-      create: {
+    // WEB conversations have phoneNumberId = null. Prisma's compound unique
+    // requires a non-null value, so we use findFirst + create with the partial
+    // unique index (migration Stage 4) handling DB-level dedup.
+    const existing = await this.prisma.conversation.findFirst({
+      where: { businessId, channel: 'WEB', customerRef: visitorId, phoneNumberId: null },
+      select: { id: true },
+    });
+    if (existing) {
+      await this.prisma.conversation.update({
+        where: { id: existing.id },
+        data: { lastCustomerMessageAt: new Date() },
+      });
+      return existing.id;
+    }
+    const created = await this.prisma.conversation.create({
+      data: {
         businessId,
         channel: 'WEB',
         customerRef: visitorId,
         lastCustomerMessageAt: new Date(),
       },
-      update: { lastCustomerMessageAt: new Date() },
       select: { id: true },
     });
-    return conversation.id;
+    return created.id;
   }
 
   async handleMessage(params: {
@@ -140,10 +146,8 @@ export class WidgetService {
 
   /** Recent turns, oldest first — lets a returning visitor see their thread. */
   async getHistory(businessId: string, visitorId: string, limit = 30) {
-    const conversation = await this.prisma.conversation.findUnique({
-      where: {
-        businessId_channel_customerRef: { businessId, channel: 'WEB', customerRef: visitorId },
-      },
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { businessId, channel: 'WEB', customerRef: visitorId, phoneNumberId: null },
       select: { id: true },
     });
     if (!conversation) return { messages: [] };

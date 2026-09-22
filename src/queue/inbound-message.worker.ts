@@ -112,7 +112,7 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   private async processTenantMessage(data: InboundJobPayload): Promise<void> {
-    const { businessId, customerPhone, conversationId, messageType } = data;
+    const { businessId, customerPhone, conversationId, messageType, phoneNumberId } = data;
 
     if (!businessId || !customerPhone || !conversationId) {
       this.logger.warn(`Tenant message missing required fields: ${data.messageId}`);
@@ -124,7 +124,11 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
     // template (see OutboundNotificationService). Any inbound type counts.
     await this.window.markOpen(businessId, customerPhone);
 
-    const ctx = await this.sender.getTenantContext(businessId);
+    // Stage 4: resolve sender context per-number when phoneNumberId is available,
+    // else fall back to the business primary (pre-Stage-4 jobs in flight).
+    const ctx = phoneNumberId
+      ? await this.sender.getTenantContextForNumber(phoneNumberId)
+      : await this.sender.getTenantContext(businessId);
 
     // Native cart checkout (order webhook) — ack instantly (ack-first), then drive
     // the checkout in the background (OrderCheckoutWorker: JIT catalog pull →
@@ -231,6 +235,7 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
       conversationId,
       messageContent: content,
       messageType,
+      phoneConfig: data.phoneConfig,
     });
 
     const richMessages = result.richMessages ?? [];

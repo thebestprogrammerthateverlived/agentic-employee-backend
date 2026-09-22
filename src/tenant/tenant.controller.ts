@@ -14,9 +14,11 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { UsageMeteringService } from '../common/services/usage-metering.service';
+import { AddPhoneNumberDto } from './dto/add-phone-number.dto';
 import { BrandExtractionService } from './brand-extraction.service';
 import { ExtractTextDto } from './dto/extract-text.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { PhoneNumberService } from './phone-number.service';
 import { TenantService } from './tenant.service';
 
 @Controller('tenant')
@@ -26,6 +28,7 @@ export class TenantController {
     private readonly tenant: TenantService,
     private readonly brandExtraction: BrandExtractionService,
     private readonly usageMetering: UsageMeteringService,
+    private readonly phoneNumbers: PhoneNumberService,
   ) {}
 
   @Get('profile')
@@ -73,5 +76,19 @@ export class TenantController {
   @HttpCode(HttpStatus.OK)
   extractFromText(@Body() dto: ExtractTextDto) {
     return this.brandExtraction.extractFromText(dto.text);
+  }
+
+  @Get('phone-numbers')
+  listPhoneNumbers(@CurrentUser() user: AuthenticatedUser) {
+    return this.phoneNumbers.listForBusiness(user.businessId);
+  }
+
+  @Post('phone-numbers')
+  @HttpCode(HttpStatus.CREATED)
+  addPhoneNumber(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: AddPhoneNumberDto,
+  ) {
+    return this.phoneNumbers.addNumber(user.businessId, dto);
   }
 }

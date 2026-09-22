@@ -39,6 +39,9 @@ export interface EnvConfig {
   PLATFORM_CONTROL_PHONE_NUMBER_ID?: string;
   PLATFORM_CONTROL_WABA_ID?: string;
   PLATFORM_CONTROL_TOKEN?: string;
+  // Platform-level System User Access Token for cross-WABA API calls (migration
+  // intent, WABA solutions query). Needs whatsapp_business_management advanced access.
+  META_PLATFORM_TOKEN?: string;
   PLATFORM_OPERATOR_EMAIL?: string;
   PLATFORM_OPERATOR_PHONE?: string;
 
@@ -130,4 +133,14 @@ export interface EnvConfig {
   SHIPPING_DEFAULT_ENABLED: boolean;
   // Platform markup on quoted shipping rates (percent). 0 = pure pass-through.
   SHIPPING_MARKUP_PERCENT: number;
+
+  // Stage 3 dual-read flag. When true, tenant resolution and credential
+  // lookups go through the PhoneNumber + WhatsappAccount tables instead of
+  // the Business.whatsapp* columns. Default false — flip after backfill is
+  // verified in production.
+  PHONE_NUMBER_SCHEMA_ENABLED: boolean;
+
+  // Stage 5 — migration from another BSP. Default false; enable after advanced
+  // access for whatsapp_business_management is granted on the Meta App Dashboard.
+  MIGRATION_ENABLED: boolean;
 }

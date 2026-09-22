@@ -45,6 +45,34 @@ import {
   orderFollowupTemplate,
   type OrderFollowupPayload,
 } from './templates/order-followup';
+import {
+  migrationCompleteTemplate,
+  type MigrationCompletePayload,
+} from './templates/migration-complete';
+import {
+  migrationTemplatesReportTemplate,
+  type MigrationTemplatesReportPayload,
+} from './templates/migration-templates-report';
+import {
+  qualityDegradedTemplate,
+  type QualityDegradedPayload,
+} from './templates/quality-degraded';
+import {
+  nameRejectedTemplate,
+  type NameRejectedPayload,
+} from './templates/name-rejected';
+import {
+  accountReviewRejectedTemplate,
+  type AccountReviewRejectedPayload,
+} from './templates/account-review-rejected';
+import {
+  capabilityChangedTemplate,
+  type CapabilityChangedPayload,
+} from './templates/capability-changed';
+import {
+  reconciliationAlertTemplate,
+  type ReconciliationAlertPayload,
+} from './templates/reconciliation-alert';
 
 // Discriminated union — keeps the public send() typed end-to-end.
 type AnyPayload =
@@ -58,7 +86,14 @@ type AnyPayload =
   | ShipmentDeliveredPayload
   | ResumeAgentPromptPayload
   | SecurityAlertPayload
-  | OrderFollowupPayload;
+  | OrderFollowupPayload
+  | MigrationCompletePayload
+  | MigrationTemplatesReportPayload
+  | QualityDegradedPayload
+  | NameRejectedPayload
+  | AccountReviewRejectedPayload
+  | CapabilityChangedPayload
+  | ReconciliationAlertPayload;
 
 interface RenderedTemplate {
   subject?: string;
@@ -306,6 +341,48 @@ export class NotificationsService {
         return channel === NotificationChannel.EMAIL
           ? securityAlertTemplate.email(p)
           : { body: securityAlertTemplate.whatsapp(p).body };
+      }
+      case NotificationType.MIGRATION_COMPLETE: {
+        const p = payload as MigrationCompletePayload;
+        return channel === NotificationChannel.EMAIL
+          ? migrationCompleteTemplate.email(p)
+          : { body: migrationCompleteTemplate.whatsapp(p).body };
+      }
+      case NotificationType.MIGRATION_TEMPLATES_REPORT: {
+        const p = payload as MigrationTemplatesReportPayload;
+        return channel === NotificationChannel.EMAIL
+          ? migrationTemplatesReportTemplate.email(p)
+          : { body: migrationTemplatesReportTemplate.whatsapp(p).body };
+      }
+      case NotificationType.QUALITY_DEGRADED: {
+        const p = payload as QualityDegradedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? qualityDegradedTemplate.email(p)
+          : { body: qualityDegradedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.NAME_REJECTED: {
+        const p = payload as NameRejectedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? nameRejectedTemplate.email(p)
+          : { body: nameRejectedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.ACCOUNT_REVIEW_REJECTED: {
+        const p = payload as AccountReviewRejectedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? accountReviewRejectedTemplate.email(p)
+          : { body: accountReviewRejectedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.CAPABILITY_CHANGED: {
+        const p = payload as CapabilityChangedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? capabilityChangedTemplate.email(p)
+          : { body: capabilityChangedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.RECONCILIATION_ALERT: {
+        const p = payload as ReconciliationAlertPayload;
+        return channel === NotificationChannel.EMAIL
+          ? reconciliationAlertTemplate.email(p)
+          : { body: reconciliationAlertTemplate.whatsapp(p).body };
       }
     }
   }

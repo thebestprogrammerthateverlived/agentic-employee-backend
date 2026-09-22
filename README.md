@@ -1,6 +1,6 @@
 # WhatsApp AI Agent — Backend
 
-Multi-tenant WhatsApp AI agent platform. NestJS + Fastify + **Prisma 7 (Rust-free)** + LangGraph + BullMQ + Postgres + Redis. Deploys on **Railway** (service + managed Postgres + Redis).
+Multi-tenant WhatsApp AI agent platform. NestJS + Fastify + **Prisma 7 (Rust-free)** + LangGraph + BullMQ + Postgres + Redis. Deploys on **AWS Lightsail** (Docker Compose: app + Postgres + Redis + Caddy).
 
 See `../docs/backendImpl(1).md` for the full build plan (phases P0–P12) and
 `../docs/system-design-diagrams.md` for the architecture diagrams.
@@ -18,7 +18,7 @@ See `../docs/backendImpl(1).md` for the full build plan (phases P0–P12) and
 
 ## Quick start (local dev, ~5 minutes)
 
-Develop locally against Postgres + Redis in Docker, deploy to **Railway-managed Postgres + Redis**. Same code, just different connection strings in `.env`.
+Develop locally against Postgres + Redis in Docker, deploy to **Lightsail** (self-managed Postgres + Redis via docker-compose). Same code, just different connection strings in `.env`.
 
 ### 1. Prerequisites
 
@@ -60,7 +60,7 @@ curl http://localhost:3000/health
 
 ## Production deployment
 
-Production = same `pnpm start` command, different `DATABASE_URL` and `REDIS_URL`. The backend deploys to **Railway** (built from `backend/Dockerfile`) with Railway-managed Postgres + Redis in the same project. Full checklist — provisioning, variables, migrations, custom domain, webhooks — is in **`DEPLOY.md`**.
+Production = same `pnpm start` command, different `DATABASE_URL` and `REDIS_URL`. The backend deploys to **AWS Lightsail** (Docker Compose on a single instance). Full deployment guide is in **`docs/deployment-walkthrough.md`** (summary in **`DEPLOY.md`**).
 
 ## What is the "tenant"?
 
@@ -70,7 +70,7 @@ Every database table has a `businessId` foreign key, and `JwtAuthGuard` resolves
 
 ## Redis in production
 
-Production Redis is a **Railway-managed Redis** service in the same project; the backend reads it via the reference variable `REDIS_URL = ${{Redis.REDIS_URL}}` over Railway's private network. (Upstash / Memorystore were considered but dropped on cost — see `DEPLOY.md`.)
+Production Redis is a self-managed Redis 7 container on the same Lightsail instance, reached via Docker Compose's internal network (`redis://redis:6379`).
 
 ## Windows install troubleshooting
 
@@ -109,9 +109,7 @@ Already fixed in `package.json` (bumped to 7.1.4). Re-run `pnpm install`.
 
 ## Postgres in production
 
-Production Postgres is a **Railway-managed Postgres** service; the backend reads it via the reference variable `DATABASE_URL = ${{Postgres.DATABASE_URL}}` over Railway's private network, and migrations run with `prisma migrate deploy` (set as Railway's pre-deploy command). Secrets live in the service's **Variables** (Railway encrypts them at rest) — there is no separate Secret Manager.
-
-Full setup — provisioning Postgres + Redis, all Variables, migrations, custom domain, and webhook URLs — is in **`DEPLOY.md`**.
+Production Postgres is a self-managed Postgres 16 container on the same Lightsail instance, reached via Docker Compose's internal network. Migrations run with `docker compose run --rm app npx prisma migrate deploy` before restarting. Secrets live in `~/agentemployee/.env` (`chmod 600`).
 
 ## API endpoints (P0 + P1 + P2)
 
@@ -178,7 +176,7 @@ curl -X POST http://localhost:3000/webhook/whatsapp `
 # → 401 Unauthorized
 ```
 
-If all of those pass, P2 is verified per the §14 checklist. The "a reply sends" criterion requires real Meta credentials + a public webhook URL (ngrok / the Railway deploy) — defer that to deploy unless you want to wire ngrok now.
+If all of those pass, P2 is verified per the §14 checklist. The "a reply sends" criterion requires real Meta credentials + a public webhook URL (ngrok / the Lightsail deploy) — defer that to deploy unless you want to wire ngrok now.
 
 ## Supply-chain security
 

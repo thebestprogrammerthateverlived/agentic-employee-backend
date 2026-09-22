@@ -3,9 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
 
 import { EnvConfig } from '../common/config/env.config';
-import { EncryptionService } from '../common/services/encryption.service';
-import { PrismaService } from '../common/services/prisma.service';
 import { MetaGraphService } from './meta-graph.service';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import {
   APP_LEVEL_BUSINESS_ID,
   WebhookEventRecord,
@@ -39,10 +38,9 @@ export class WebhookHealthService {
 
   constructor(
     private readonly config: ConfigService<EnvConfig, true>,
-    private readonly prisma: PrismaService,
-    private readonly encryption: EncryptionService,
     private readonly events: WebhookEventsService,
     private readonly meta: MetaGraphService,
+    private readonly credResolver: WhatsappCredentialResolver,
   ) {}
 
   /**
@@ -101,16 +99,13 @@ export class WebhookHealthService {
   private async getSubscription(
     businessId: string,
   ): Promise<{ subscribed: boolean; fields: string[] } | null> {
-    const biz = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: { whatsappWabaId: true, whatsappTokenEnc: true },
-    });
-    if (!biz?.whatsappWabaId || !biz.whatsappTokenEnc) return null;
+    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
+    if (!creds) return null;
 
     try {
       const res = await this.meta.listSubscribedApps({
-        wabaId: biz.whatsappWabaId,
-        accessToken: this.encryption.decrypt(biz.whatsappTokenEnc),
+        wabaId: creds.wabaId,
+        accessToken: creds.token,
       });
       const apps = res.data ?? [];
       // Meta's API confirms presence but does not return the granular field
@@ -132,18 +127,15 @@ export class WebhookHealthService {
   }
 
   async subscribe(businessId: string): Promise<{ success: boolean }> {
-    const biz = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: { whatsappWabaId: true, whatsappTokenEnc: true },
-    });
-    if (!biz?.whatsappWabaId || !biz.whatsappTokenEnc) {
+    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
+    if (!creds) {
       throw new NotFoundException(
         'WhatsApp not connected — finish Embedded Signup first',
       );
     }
     return this.meta.subscribeApp({
-      wabaId: biz.whatsappWabaId,
-      accessToken: this.encryption.decrypt(biz.whatsappTokenEnc),
+      wabaId: creds.wabaId,
+      accessToken: creds.token,
     });
   }
 
@@ -164,11 +156,8 @@ export class WebhookHealthService {
       };
     }
 
-    const phoneNumberId =
-      (await this.prisma.business.findUnique({
-        where: { id: businessId },
-        select: { whatsappPhoneNumberId: true },
-      }))?.whatsappPhoneNumberId ?? 'test-phone-number-id';
+    const statusInfo = await this.credResolver.getStatusInfoForBusiness(businessId);
+    const phoneNumberId = statusInfo.phoneNumberId ?? 'test-phone-number-id';
 
     const payload = {
       object: 'whatsapp_business_account',
@@ -237,6 +226,13 @@ const CANONICAL_APP_FIELDS = [
   'message_template_quality_update',
   'account_update',
   'account_alerts',
+  'account_review_update',
+  'phone_number_quality_update',
+  'phone_number_name_update',
+  'business_capability_update',
+  'history',
+  'smb_app_state_sync',
+  'smb_message_echoes',
 ];
 
 function pickMostRecent(

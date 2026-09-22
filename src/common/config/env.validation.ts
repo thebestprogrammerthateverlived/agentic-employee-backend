@@ -76,6 +76,7 @@ class EnvironmentVariables {
   @IsOptional() @IsString() PLATFORM_CONTROL_PHONE_NUMBER_ID?: string;
   @IsOptional() @IsString() PLATFORM_CONTROL_WABA_ID?: string;
   @IsOptional() @IsString() PLATFORM_CONTROL_TOKEN?: string;
+  @IsOptional() @IsString() META_PLATFORM_TOKEN?: string;
   @IsOptional() @IsString() PLATFORM_OPERATOR_EMAIL?: string;
   @IsOptional() @IsString() PLATFORM_OPERATOR_PHONE?: string;
 
@@ -154,6 +155,11 @@ class EnvironmentVariables {
   @IsBoolean() SHIPPING_DEFAULT_ENABLED!: boolean;
   // Platform markup on quoted shipping rates (percent). 0 = pure pass-through.
   @IsNumber() @Min(0) SHIPPING_MARKUP_PERCENT!: number;
+
+  // Stage 3 — dual-read from WhatsappAccount/PhoneNumber tables. Default false;
+  // flip to true after verifying the backfill matches Business.whatsapp* columns.
+  @IsBoolean() PHONE_NUMBER_SCHEMA_ENABLED!: boolean;
+  @IsBoolean() MIGRATION_ENABLED!: boolean;
 }
 
 export function validateEnv(
@@ -219,6 +225,8 @@ export function validateEnv(
     SHIPPING_MARKUP_PERCENT: config.SHIPPING_MARKUP_PERCENT
       ? Number(config.SHIPPING_MARKUP_PERCENT)
       : 0,
+    PHONE_NUMBER_SCHEMA_ENABLED: parseBoolean(config.PHONE_NUMBER_SCHEMA_ENABLED, false),
+    MIGRATION_ENABLED: parseBoolean(config.MIGRATION_ENABLED, false),
     WHATSAPP_RATE_LIMIT_ENABLED: parseBoolean(config.WHATSAPP_RATE_LIMIT_ENABLED, true),
     AGENT_DEBOUNCE_WINDOW_MS: config.AGENT_DEBOUNCE_WINDOW_MS
       ? Number(config.AGENT_DEBOUNCE_WINDOW_MS)

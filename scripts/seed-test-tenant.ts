@@ -64,6 +64,7 @@ async function main(): Promise<void> {
         whatsappTokenEnc: tokenEnc,
         isLive: true,
         onboardingStatus: 'LIVE',
+        onboardingPath: 'NEW',
         // Mock subaccount so create_payment_link works under FLUTTERWAVE_FORCE_MOCK.
         flutterwaveSubaccountId: process.env.WA_SUBACCOUNT_ID ?? 'RS_MOCK_TEST',
       },
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
         whatsappTokenEnc: tokenEnc,
         isLive: true,
         onboardingStatus: 'LIVE',
+        onboardingPath: 'NEW',
         ownerWhatsappVerified: true,
         flutterwaveSubaccountId: process.env.WA_SUBACCOUNT_ID ?? 'RS_MOCK_TEST',
       },

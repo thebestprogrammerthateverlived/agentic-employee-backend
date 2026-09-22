@@ -1,18 +1,24 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
+  forwardRef,
 } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 
 import { Prisma } from '../generated/prisma/client';
 import { EncryptionService } from '../common/services/encryption.service';
+import { OnboardingStateMachineService } from '../common/services/onboarding-state-machine.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
 import { CATALOG_DIRTY_SET_KEY } from '../catalog/catalog-dirty';
+import { CoexistenceService } from './coexistence/coexistence.service';
 import { MetaGraphService } from './meta-graph.service';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { WhatsappStatusService } from './whatsapp-status.service';
 
 /**
@@ -39,7 +45,7 @@ interface StepRecord {
 
 type ExchangeSteps = Partial<Record<StepName, StepRecord>>;
 
-interface ExchangeResult {
+export interface ExchangeResult {
   success: true;
   phoneNumber: string | null;
   displayName: string | null;
@@ -65,6 +71,11 @@ export class OnboardingService {
     private readonly meta: MetaGraphService,
     private readonly status: WhatsappStatusService,
     private readonly redis: RedisService,
+    private readonly credResolver: WhatsappCredentialResolver,
+    private readonly stateMachine: OnboardingStateMachineService,
+    @Optional()
+    @Inject(forwardRef(() => CoexistenceService))
+    private readonly coexistence?: CoexistenceService,
   ) {}
 
   /**
@@ -82,13 +93,10 @@ export class OnboardingService {
     await this.enforceOnboardingCap();
 
     // --- Guard: check existing connection ---
-    const existing = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: { whatsappPhoneNumberId: true },
-    });
+    const existingCreds = await this.credResolver.getCredentialsForBusiness(businessId);
 
-    if (existing?.whatsappPhoneNumberId) {
-      if (dto.phoneNumberId && existing.whatsappPhoneNumberId === dto.phoneNumberId) {
+    if (existingCreds) {
+      if (dto.phoneNumberId && existingCreds.phoneNumberId === dto.phoneNumberId) {
         // Same number already connected and healthy → no-op success.
         return {
           success: true,
@@ -351,6 +359,9 @@ export class OnboardingService {
     // --- Step: persist to Business ---
     if (!this.isDone(steps, 'persist')) {
       try {
+        // 7.1: Set onboardingPath from the verified connection mode.
+        const pathValue =
+          verifiedMode === 'coexistence' ? 'COEXISTENCE' : 'NEW';
         await this.prisma.business.update({
           where: { id: attempt.businessId },
           data: {
@@ -366,8 +377,47 @@ export class OnboardingService {
             whatsappConnectedAt: new Date(),
             whatsappConnectionMode:
               verifiedMode === 'coexistence' ? 'COEXISTENCE' : 'FULL_MIGRATION',
+            onboardingPath: pathValue as 'NEW' | 'COEXISTENCE' | 'MIGRATION',
           },
         });
+
+        // Stage 3 dual-write: also persist to WhatsappAccount + PhoneNumber.
+        if (attempt.wabaId && attempt.tokenEnc) {
+          const connMode =
+            verifiedMode === 'coexistence' ? 'COEXISTENCE' : 'FULL_MIGRATION';
+          const wa = await this.prisma.whatsappAccount.upsert({
+            where: { wabaId: attempt.wabaId },
+            create: {
+              businessId: attempt.businessId,
+              wabaId: attempt.wabaId,
+              tokenEnc: attempt.tokenEnc,
+              connectionMode: connMode as 'COEXISTENCE' | 'FULL_MIGRATION',
+              subscribedAt: new Date(),
+            },
+            update: {
+              tokenEnc: attempt.tokenEnc,
+              connectionMode: connMode as 'COEXISTENCE' | 'FULL_MIGRATION',
+            },
+          });
+          await this.prisma.phoneNumber.upsert({
+            where: { phoneNumberId },
+            create: {
+              whatsappAccountId: wa.id,
+              phoneNumberId,
+              displayPhone: displayPhone,
+              displayName: displayName,
+              metaPinHash: pinHash,
+              isPrimary: true,
+              connectedAt: new Date(),
+            },
+            update: {
+              displayPhone: displayPhone,
+              displayName: displayName,
+              metaPinHash: pinHash,
+              connectedAt: new Date(),
+            },
+          });
+        }
 
         await this.status.invalidateCache(attempt.businessId);
         void this.redis.sadd(CATALOG_DIRTY_SET_KEY, attempt.businessId).catch(() => {});
@@ -379,6 +429,38 @@ export class OnboardingService {
 
         // Increment the onboarding cap counter.
         await this.incrementOnboardingCount();
+
+        // 2.3: For coexistence onboardings, kick off the one-shot smb_app_data
+        // sync (contacts + history). Must happen within 24h of onboarding.
+        if (verifiedMode === 'coexistence' && this.coexistence) {
+          try {
+            await this.coexistence.initSync(attempt.businessId, phoneNumberId);
+          } catch (syncErr) {
+            this.logger.error(
+              `Coexistence sync init failed for business=${attempt.businessId}: ${(syncErr as Error).message}`,
+            );
+          }
+        }
+
+        // 7.3: Embedded Signup completion writes WA_CONNECTED.
+        await this.stateMachine.transition(attempt.businessId, 'WA_CONNECTED');
+
+        // 7.4: Auto-promote to LIVE if setup fee was already paid (out-of-order
+        // Flutterwave webhook arrived before ES completion).
+        const bizAfter = await this.prisma.business.findUniqueOrThrow({
+          where: { id: attempt.businessId },
+          select: { setupFeePaidAt: true, isLive: true },
+        });
+        if (bizAfter.setupFeePaidAt && !bizAfter.isLive) {
+          await this.stateMachine.transition(attempt.businessId, 'LIVE');
+          await this.prisma.business.update({
+            where: { id: attempt.businessId },
+            data: { isLive: true },
+          });
+          this.logger.log(
+            `Auto-promoted business=${attempt.businessId} to LIVE (setup fee was already paid)`,
+          );
+        }
 
         this.logger.log(
           `Onboarding complete attempt=${attempt.id} business=${attempt.businessId} mode=${verifiedMode} phone=${phoneNumberId}`,

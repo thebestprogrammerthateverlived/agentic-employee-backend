@@ -240,6 +240,18 @@ export class DataDeletionService {
       // 10. RefundRequest
       await tx.refundRequest.deleteMany({ where: { businessId } });
 
+      // 10.5. PhoneNumber + WhatsappAccount (Stage 3 new-schema tables)
+      const waAccounts = await tx.whatsappAccount.findMany({
+        where: { businessId },
+        select: { id: true },
+      });
+      if (waAccounts.length > 0) {
+        await tx.phoneNumber.deleteMany({
+          where: { whatsappAccountId: { in: waAccounts.map((w) => w.id) } },
+        });
+        await tx.whatsappAccount.deleteMany({ where: { businessId } });
+      }
+
       // 11. PlatformControlSession
       await tx.platformControlSession.deleteMany({ where: { businessId } });
 

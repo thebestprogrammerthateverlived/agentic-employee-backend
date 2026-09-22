@@ -67,6 +67,8 @@ export class InboundMessageQueue implements OnModuleDestroy {
     businessId: string;
     customerPhone: string;
     conversationId: string;
+    phoneNumberId?: string;
+    phoneConfig?: InboundJobPayload['phoneConfig'];
     messageId: string;
     whatsappMessageId: string;
     messageType: string;
@@ -100,6 +102,8 @@ export class InboundMessageQueue implements OnModuleDestroy {
         businessId: params.businessId,
         customerPhone: params.customerPhone,
         conversationId: params.conversationId,
+        phoneNumberId: params.phoneNumberId,
+        phoneConfig: params.phoneConfig,
         // Reference fields are informational only on the debounced path; the
         // worker reads the buffer, not `content`.
         messageId: params.messageId,

@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { EnvConfig } from '../common/config/env.config';
-import { EncryptionService } from '../common/services/encryption.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import {
@@ -10,6 +9,7 @@ import {
   type MetaCatalogProduct,
   type MetaItemsBatchRequest,
 } from '../whatsapp/meta-graph.service';
+import { WhatsappCredentialResolver } from '../whatsapp/whatsapp-credential-resolver.service';
 import {
   currencyForCountry,
   deleteItemRequest,
@@ -58,9 +58,9 @@ export class CatalogSyncService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly encryption: EncryptionService,
     private readonly meta: MetaGraphService,
     private readonly config: ConfigService<EnvConfig, true>,
+    private readonly credResolver: WhatsappCredentialResolver,
   ) {}
 
   /**
@@ -69,31 +69,24 @@ export class CatalogSyncService {
    * a safe no-op in that case.
    */
   private async getSellerCtx(businessId: string): Promise<SellerCatalogCtx | null> {
-    const biz = await this.prisma.business.findUnique({
-      where: { id: businessId },
-      select: {
-        whatsappTokenEnc: true,
-        whatsappWabaId: true,
-        whatsappBusinessId: true,
-        whatsappPhoneNumberId: true,
-        metaCatalogId: true,
-        country: true,
-        businessName: true,
-      },
-    });
-    if (!biz?.whatsappTokenEnc || !biz.whatsappWabaId) return null;
-    let token: string;
-    try {
-      token = this.encryption.decrypt(biz.whatsappTokenEnc);
-    } catch (err) {
-      this.logger.warn(`[catalog ${businessId}] token decrypt failed: ${(err as Error).message}`);
-      return null;
-    }
+    const [creds, biz] = await Promise.all([
+      this.credResolver.getCredentialsForBusiness(businessId),
+      this.prisma.business.findUnique({
+        where: { id: businessId },
+        select: {
+          whatsappBusinessId: true,
+          metaCatalogId: true,
+          country: true,
+          businessName: true,
+        },
+      }),
+    ]);
+    if (!creds || !biz) return null;
     return {
-      token,
-      wabaId: biz.whatsappWabaId,
+      token: creds.token,
+      wabaId: creds.wabaId,
       businessMetaId: biz.whatsappBusinessId,
-      phoneNumberId: biz.whatsappPhoneNumberId,
+      phoneNumberId: creds.phoneNumberId,
       catalogId: biz.metaCatalogId,
       country: biz.country,
       businessName: biz.businessName,
@@ -455,18 +448,19 @@ export class CatalogSyncService {
     syncable: number;
     withoutImage: number;
   }> {
-    const [biz, total, withoutImage] = await Promise.all([
+    const [biz, connected, total, withoutImage] = await Promise.all([
       this.prisma.business.findUnique({
         where: { id: businessId },
-        select: { catalogEnabled: true, metaCatalogId: true, whatsappPhoneNumberId: true },
+        select: { catalogEnabled: true, metaCatalogId: true },
       }),
+      this.credResolver.isBusinessConnected(businessId),
       this.prisma.product.count({ where: { businessId, isActive: true } }),
       this.prisma.product.count({ where: { businessId, isActive: true, imageUrl: null } }),
     ]);
     return {
       catalogEnabled: biz?.catalogEnabled ?? false,
       metaCatalogId: biz?.metaCatalogId ?? null,
-      connected: !!biz?.whatsappPhoneNumberId,
+      connected,
       totalProducts: total,
       syncable: total - withoutImage,
       withoutImage,

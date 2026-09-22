@@ -16,6 +16,15 @@ export enum NotificationType {
   SECURITY_ALERT = 'SECURITY_ALERT',
   // Re-engagement: nudge the business to follow up (call/email) on an unpaid order.
   ORDER_FOLLOWUP = 'ORDER_FOLLOWUP',
+  // Stage 5 — BSP migration.
+  MIGRATION_COMPLETE = 'MIGRATION_COMPLETE',
+  MIGRATION_TEMPLATES_REPORT = 'MIGRATION_TEMPLATES_REPORT',
+  // Stage 6 — lifecycle webhooks + reconciliation.
+  QUALITY_DEGRADED = 'QUALITY_DEGRADED',
+  NAME_REJECTED = 'NAME_REJECTED',
+  ACCOUNT_REVIEW_REJECTED = 'ACCOUNT_REVIEW_REJECTED',
+  CAPABILITY_CHANGED = 'CAPABILITY_CHANGED',
+  RECONCILIATION_ALERT = 'RECONCILIATION_ALERT',
 }
 
 export enum NotificationChannel {
@@ -37,4 +46,11 @@ export const DEFAULT_NOTIFICATION_PREFS: Record<NotificationType, NotificationCh
   [NotificationType.SECURITY_ALERT]: [NotificationChannel.EMAIL],
   // Re-engagement: hit both channels — a call-to-follow-up should be hard to miss.
   [NotificationType.ORDER_FOLLOWUP]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.MIGRATION_COMPLETE]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.MIGRATION_TEMPLATES_REPORT]: [NotificationChannel.EMAIL],
+  [NotificationType.QUALITY_DEGRADED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.NAME_REJECTED]: [NotificationChannel.EMAIL],
+  [NotificationType.ACCOUNT_REVIEW_REJECTED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.CAPABILITY_CHANGED]: [NotificationChannel.EMAIL],
+  [NotificationType.RECONCILIATION_ALERT]: [NotificationChannel.EMAIL],
 };

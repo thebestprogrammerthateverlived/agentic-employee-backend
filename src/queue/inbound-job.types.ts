@@ -5,6 +5,15 @@ export interface InboundJobPayload {
   businessId?: string;
   customerPhone?: string;
   conversationId?: string;
+  phoneNumberId?: string;
+  /** Per-number config overrides (Stage 4). Serialized through BullMQ so the
+   *  worker can pass them straight to the orchestrator without a DB round-trip. */
+  phoneConfig?: {
+    language: string;
+    greeting: string | null;
+    tone: string | null;
+    customInstructions: string | null;
+  };
 
   // Control surface (P4)
   ownerPhone?: string;

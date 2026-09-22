@@ -21,7 +21,16 @@ import { WhatsappWebhookController } from './webhook.controller';
 import { WhatsappSenderService } from './whatsapp-sender.service';
 import { WhatsappSignatureGuard } from './whatsapp-signature.guard';
 import { WhatsappStatusController } from './whatsapp-status.controller';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { WhatsappStatusService } from './whatsapp-status.service';
+import { CoexistenceService } from './coexistence/coexistence.service';
+import { CoexistenceSyncQueue } from './coexistence/coexistence-sync.queue';
+import { CoexistenceSyncWorker } from './coexistence/coexistence-sync.worker';
+import { MigrationController } from './migration/migration.controller';
+import { MigrationService } from './migration/migration.service';
+import { PhoneLifecycleService } from './phone-lifecycle.service';
+import { ReconciliationSchedulerService } from './reconciliation-scheduler.service';
+import { RegistrationDeadlineSchedulerService } from './registration-deadline-scheduler.service';
 
 @Module({
   // AuthModule exposes JwtStrategy used by the JwtAuthGuard on the dashboard
@@ -43,6 +52,7 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     WhatsappStatusController,
     TemplatesController,
     WebhookHealthController,
+    MigrationController,
   ],
   providers: [
     TenantResolverService,
@@ -58,6 +68,14 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     OutboundNotificationService,
     ConversationalComponentsService,
     OnboardingService,
+    WhatsappCredentialResolver,
+    CoexistenceService,
+    CoexistenceSyncQueue,
+    CoexistenceSyncWorker,
+    MigrationService,
+    PhoneLifecycleService,
+    ReconciliationSchedulerService,
+    RegistrationDeadlineSchedulerService,
   ],
   // Other modules can reuse the Meta wrapper / templates service / events
   // recorder without re-importing the controllers.
@@ -71,6 +89,10 @@ import { WhatsappStatusService } from './whatsapp-status.service';
     TemplatesService,
     ConversationWindowService,
     OutboundNotificationService,
+    WhatsappCredentialResolver,
+    CoexistenceService,
+    CoexistenceSyncQueue,
+    PhoneLifecycleService,
   ],
 })
 export class WhatsappModule {}

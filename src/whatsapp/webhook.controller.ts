@@ -16,8 +16,8 @@ import { Prisma } from '../generated/prisma/client';
 import { EnvConfig } from '../common/config/env.config';
 import { CloudinaryService } from '../common/services/cloudinary.service';
 import { PrismaService } from '../common/services/prisma.service';
-import { EncryptionService } from '../common/services/encryption.service';
 import { InboundMessageQueue } from '../queue';
+import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { RefundsService } from '../refunds/refunds.service';
 import { toE164 } from './phone.util';
 import { TemplatesService } from './templates/templates.service';
@@ -33,6 +33,8 @@ import {
 } from './webhook-events.service';
 import { WhatsappSignatureGuard } from './whatsapp-signature.guard';
 import { WhatsappStatusService } from './whatsapp-status.service';
+import { PhoneLifecycleService } from './phone-lifecycle.service';
+import { CoexistenceSyncQueue } from './coexistence/coexistence-sync.queue';
 
 interface VerifyQuery {
   'hub.mode'?: string;
@@ -58,11 +60,13 @@ export class WhatsappWebhookController {
     // @Global RefundsModule means no module import — attach proof images to
     // the customer's open TRIAGING refund request when an inbound image lands.
     private readonly refunds: RefundsService,
-    private readonly encryption: EncryptionService,
     // @Global() CloudinaryModule — server-side signed upload for inbound media.
     // Webhook downloads bytes from Meta then forwards to Cloudinary; falls back
     // to inline base64 data URLs when Cloudinary creds are missing in non-prod.
     private readonly cloudinary: CloudinaryService,
+    private readonly coexQueue: CoexistenceSyncQueue,
+    private readonly credResolver: WhatsappCredentialResolver,
+    private readonly phoneLifecycle: PhoneLifecycleService,
   ) {}
 
   /**
@@ -141,13 +145,10 @@ export class WhatsappWebhookController {
       // Bust the per-tenant template list cache so the dashboard reflects the
       // new status on next view. WABA id arrives as entry.id.
       if (wabaId) {
-        const biz = await this.prisma.business.findFirst({
-          where: { whatsappWabaId: wabaId },
-          select: { id: true },
-        });
+        const biz = await this.credResolver.findBusinessByWabaId(wabaId);
         if (biz) {
-          await this.templates.invalidateListCache(biz.id);
-          await this.events.record(biz.id, {
+          await this.templates.invalidateListCache(biz.businessId);
+          await this.events.record(biz.businessId, {
             eventType: 'message_template_status_update',
             signatureValid: true,
             summary,
@@ -158,34 +159,103 @@ export class WhatsappWebhookController {
     }
 
     if (change.field === 'account_update') {
-      const value = change.value as unknown as Record<string, unknown>;
-      const eventName = (value?.event as string) ?? 'unknown';
+      await this.handleAccountUpdate(wabaId, change);
+      return;
+    }
 
-      if (eventName === 'PARTNER_REMOVED') {
-        const eventWabaId =
-          (value?.waba_info as Record<string, unknown>)?.waba_id as
-            | string
-            | undefined;
-        const lookupWabaId = wabaId ?? eventWabaId;
-        if (lookupWabaId) {
-          const biz = await this.prisma.business.findFirst({
-            where: { whatsappWabaId: lookupWabaId },
-            select: { id: true },
-          });
-          if (biz) {
-            this.logger.log(
-              `PARTNER_REMOVED for business=${biz.id} waba=${lookupWabaId} — auto-disconnecting`,
-            );
-            await this.statusService.disconnect(biz.id);
-          }
-        }
-      }
-
+    // --- Stage 6: lifecycle webhook fields ---
+    if (change.field === 'account_review_update') {
+      const v = (change.value ?? {}) as unknown as Record<string, unknown>;
       await this.events.record(APP_LEVEL_BUSINESS_ID, {
-        eventType: `account_update:${eventName}`,
+        eventType: 'account_review_update',
         signatureValid: true,
-        summary: `event=${eventName}`,
+        summary: `decision=${v.decision ?? '?'}`,
       });
+      if (wabaId) {
+        await this.phoneLifecycle.applyAccountReviewUpdate(wabaId, {
+          decision: (v.decision as string) ?? 'UNKNOWN',
+        });
+      }
+      return;
+    }
+
+    if (change.field === 'phone_number_quality_update') {
+      const v = (change.value ?? {}) as unknown as Record<string, unknown>;
+      await this.events.record(APP_LEVEL_BUSINESS_ID, {
+        eventType: 'phone_number_quality_update',
+        signatureValid: true,
+        summary: `phone=${v.display_phone_number ?? '?'} event=${v.event ?? '?'}`,
+      });
+      if (wabaId) {
+        await this.phoneLifecycle.applyQualityUpdate(wabaId, {
+          displayPhoneNumber: (v.display_phone_number as string) ?? '',
+          event: (v.event as string) ?? '',
+          currentLimit: v.current_limit as string | undefined,
+        });
+      }
+      return;
+    }
+
+    if (change.field === 'phone_number_name_update') {
+      const v = (change.value ?? {}) as unknown as Record<string, unknown>;
+      await this.events.record(APP_LEVEL_BUSINESS_ID, {
+        eventType: 'phone_number_name_update',
+        signatureValid: true,
+        summary: `phone=${v.display_phone_number ?? '?'} decision=${v.decision ?? '?'}`,
+      });
+      if (wabaId) {
+        await this.phoneLifecycle.applyNameUpdate(wabaId, {
+          displayPhoneNumber: (v.display_phone_number as string) ?? '',
+          decision: (v.decision as string) ?? '',
+          requestedVerifiedName: (v.requested_verified_name as string) ?? '',
+          rejectionReason: v.rejection_reason as string | undefined,
+        });
+      }
+      return;
+    }
+
+    if (change.field === 'business_capability_update') {
+      const v = (change.value ?? {}) as unknown as Record<string, unknown>;
+      await this.events.record(APP_LEVEL_BUSINESS_ID, {
+        eventType: 'business_capability_update',
+        signatureValid: true,
+        summary: `max_phones=${v.max_phone_numbers_per_waba ?? '?'}`,
+      });
+      if (wabaId) {
+        await this.phoneLifecycle.applyCapabilityUpdate(wabaId, {
+          maxPhoneNumbersPerWaba: v.max_phone_numbers_per_waba as number | undefined,
+          maxDailyConversationPerPhone: v.max_daily_conversation_per_phone as number | undefined,
+        });
+      }
+      return;
+    }
+
+    if (change.field === 'message_template_quality_update') {
+      await this.events.record(APP_LEVEL_BUSINESS_ID, {
+        eventType: 'message_template_quality_update',
+        signatureValid: true,
+        summary: 'received (log-only)',
+      });
+      return;
+    }
+
+    if (change.field === 'account_alerts') {
+      await this.events.record(APP_LEVEL_BUSINESS_ID, {
+        eventType: 'account_alerts',
+        signatureValid: true,
+        summary: 'received (log-only)',
+      });
+      return;
+    }
+
+    // --- Coexistence webhook fields (Stage 2) ---
+    // These carry phone_number_id in value.metadata just like messages.
+    if (
+      change.field === 'history' ||
+      change.field === 'smb_message_echoes' ||
+      change.field === 'smb_app_state_sync'
+    ) {
+      await this.handleCoexistenceField(change);
       return;
     }
 
@@ -257,6 +327,145 @@ export class WhatsappWebhookController {
     return reason ? `${name}: ${event} (${reason})` : `${name}: ${event}`;
   }
 
+  // ---------------------------------------------------------------------------
+  // account_update — enhanced for coexistence (disconnection_info, reconnect)
+  // ---------------------------------------------------------------------------
+  private async handleAccountUpdate(
+    wabaId: string | undefined,
+    change: WebhookChange,
+  ): Promise<void> {
+    const value = change.value as unknown as Record<string, unknown>;
+    const eventName = (value?.event as string) ?? 'unknown';
+
+    const eventWabaId =
+      (value?.waba_info as Record<string, unknown>)?.waba_id as string | undefined;
+    const lookupWabaId = wabaId ?? eventWabaId;
+
+    const resolvedBiz = lookupWabaId
+      ? await this.credResolver.findBusinessByWabaId(lookupWabaId)
+      : null;
+
+    if (eventName === 'PARTNER_REMOVED') {
+      if (resolvedBiz) {
+        const disconnectionInfo = value?.disconnection_info as
+          | { reason?: string; initiated_by?: string }
+          | undefined;
+        if (disconnectionInfo) {
+          await this.statusService.recordDisconnection(
+            resolvedBiz.businessId,
+            disconnectionInfo.reason ?? 'unknown',
+            disconnectionInfo.initiated_by ?? 'unknown',
+          );
+        }
+        this.logger.log(
+          `PARTNER_REMOVED for business=${resolvedBiz.businessId} waba=${lookupWabaId} reason=${disconnectionInfo?.reason ?? 'n/a'} — auto-disconnecting`,
+        );
+        await this.statusService.disconnect(resolvedBiz.businessId);
+      }
+    } else if (
+      eventName === 'PARTNER_ADDED' ||
+      eventName === 'PARTNER_APP_INSTALLED'
+    ) {
+      const ownerBizId = (value?.owner_business_id as string) ?? null;
+      if (ownerBizId && lookupWabaId && resolvedBiz) {
+        await this.prisma.business.update({
+          where: { id: resolvedBiz.businessId },
+          data: { whatsappBusinessId: ownerBizId },
+        });
+        // Dual-write: also set on WhatsappAccount.
+        await this.prisma.whatsappAccount.updateMany({
+          where: { wabaId: lookupWabaId },
+          data: { ownerBusinessPortfolioId: ownerBizId },
+        });
+        this.logger.log(
+          `${eventName}: set whatsappBusinessId=${ownerBizId} for business=${resolvedBiz.businessId}`,
+        );
+      }
+    } else if (eventName === 'ACCOUNT_RECONNECTED') {
+      if (resolvedBiz) {
+        this.logger.log(`ACCOUNT_RECONNECTED for business=${resolvedBiz.businessId}`);
+        await this.prisma.business.update({
+          where: { id: resolvedBiz.businessId },
+          data: {
+            lastDisconnectionReason: null,
+            lastDisconnectionInitiatedBy: null,
+            lastDisconnectedAt: null,
+          },
+        });
+      }
+    } else if (eventName === 'DISABLED_UPDATE' || eventName === 'ACCOUNT_OFFBOARDED') {
+      if (resolvedBiz) {
+        this.logger.warn(
+          `${eventName} for business=${resolvedBiz.businessId} — auto-disconnecting`,
+        );
+        await this.statusService.disconnect(resolvedBiz.businessId);
+      }
+    }
+
+    await this.events.record(APP_LEVEL_BUSINESS_ID, {
+      eventType: `account_update:${eventName}`,
+      signatureValid: true,
+      summary: `event=${eventName}`,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Coexistence webhook fields: history, smb_message_echoes, smb_app_state_sync
+  // ---------------------------------------------------------------------------
+  private async handleCoexistenceField(change: WebhookChange): Promise<void> {
+    const value = change.value as unknown as Record<string, unknown> | undefined;
+    const phoneNumberId = (value?.metadata as Record<string, unknown>)
+      ?.phone_number_id as string | undefined;
+
+    if (!phoneNumberId) {
+      this.logger.warn(
+        `Coexistence ${change.field} webhook missing phone_number_id`,
+      );
+      return;
+    }
+
+    // Record to the health feed.
+    const surface = await this.tenantResolver.resolve(phoneNumberId);
+    const feedId = surface.kind === 'tenant' ? surface.businessId : APP_LEVEL_BUSINESS_ID;
+    await this.events.record(feedId, {
+      eventType: change.field,
+      signatureValid: true,
+      summary: `phone=${phoneNumberId}`,
+    });
+    if (surface.kind === 'tenant') {
+      await this.statusService.recordWebhook(surface.businessId);
+    }
+
+    // Tolerate error 131060 (unsupported message type in coexistence).
+    const errors = (value?.errors ?? []) as Array<{ code?: number }>;
+    if (errors.some((e) => e.code === 131060)) {
+      this.logger.debug(
+        `Tolerating error 131060 (unsupported message) in ${change.field} for phone=${phoneNumberId}`,
+      );
+    }
+
+    // Enqueue processing to BullMQ — never block the 200 ack.
+    const jobType =
+      change.field === 'history'
+        ? 'process_history'
+        : change.field === 'smb_message_echoes'
+          ? 'process_echoes'
+          : 'process_state_sync';
+
+    const payload =
+      change.field === 'history'
+        ? value?.history
+        : change.field === 'smb_message_echoes'
+          ? value?.message_echoes
+          : value?.state_sync;
+
+    await this.coexQueue.enqueue({
+      type: jobType as 'process_history' | 'process_echoes' | 'process_state_sync',
+      phoneNumberId,
+      data: payload,
+    });
+  }
+
   private async handleOneMessage(
     surface: Awaited<ReturnType<TenantResolverService['resolve']>>,
     msg: InboundMessage,
@@ -284,18 +493,28 @@ export class WhatsappWebhookController {
     // Tenant surface
     const customerPhone = toE164(msg.from);
     const businessId = surface.businessId;
+    const pnId = surface.phoneNumberId;
+    // Strip connectionMode — the orchestrator only needs language/greeting/tone/instructions.
+    const phoneConfigForJob = surface.phoneConfig
+      ? {
+          language: surface.phoneConfig.language,
+          greeting: surface.phoneConfig.greeting,
+          tone: surface.phoneConfig.tone,
+          customInstructions: surface.phoneConfig.customInstructions,
+        }
+      : undefined;
 
     // Idempotent insert (curveball #2). The unique index on
     // Message.whatsappMessageId enforces dedup; we catch P2002 and stop.
-    // Identity is (business, channel, ref). On this surface the ref IS the phone,
-    // so WhatsApp behaviour is unchanged — but the row now carries the channel
-    // explicitly instead of the phone column implying it.
+    // Identity is (business, channel, ref, phoneNumberId). Multi-number sellers
+    // get separate conversations per line so per-number language/tone applies.
     const conversation = await this.prisma.conversation.upsert({
       where: {
-        businessId_channel_customerRef: {
+        businessId_channel_customerRef_phoneNumberId: {
           businessId,
           channel: 'WHATSAPP',
           customerRef: customerPhone,
+          phoneNumberId: pnId,
         },
       },
       create: {
@@ -303,6 +522,7 @@ export class WhatsappWebhookController {
         channel: 'WHATSAPP',
         customerRef: customerPhone,
         customerPhone,
+        phoneNumberId: pnId,
         lastCustomerMessageAt: new Date(),
       },
       update: { lastCustomerMessageAt: new Date() },
@@ -377,6 +597,8 @@ export class WhatsappWebhookController {
         businessId,
         customerPhone,
         conversationId: conversation.id,
+        phoneNumberId: pnId,
+        phoneConfig: phoneConfigForJob,
         messageId: msg.id,
         whatsappMessageId: msg.id,
         messageType: 'order',
@@ -403,6 +625,8 @@ export class WhatsappWebhookController {
       businessId,
       customerPhone,
       conversationId: conversation.id,
+      phoneNumberId: pnId,
+      phoneConfig: phoneConfigForJob,
       messageId: msg.id,
       whatsappMessageId: msg.id,
       messageType: msg.type,
@@ -432,12 +656,9 @@ export class WhatsappWebhookController {
     mediaId: string,
   ): Promise<{ url: string; mime: string } | null> {
     try {
-      const biz = await this.prisma.business.findUnique({
-        where: { id: businessId },
-        select: { whatsappTokenEnc: true },
-      });
-      if (!biz?.whatsappTokenEnc) return null;
-      const token = this.encryption.decrypt(biz.whatsappTokenEnc);
+      const creds = await this.credResolver.getCredentialsForBusiness(businessId);
+      if (!creds) return null;
+      const token = creds.token;
       const apiVer = this.config.get('META_API_VERSION', { infer: true });
 
       const meta = await fetch(`https://graph.facebook.com/${apiVer}/${mediaId}`, {
