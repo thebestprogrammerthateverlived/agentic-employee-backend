@@ -172,10 +172,26 @@ export interface OutboundTemplate {
   components?: unknown[]; // Meta's component[] structure
 }
 
+// Interactive media carousel: 2–10 swipeable product image cards. Each card has
+// an image header (required), body text (≤160 chars), and up to 3 quick_reply
+// buttons (titles ≤20 chars each). Carousel-level header/body are optional.
+// Ref: developers.facebook.com/.../whatsapp/messages/interactive-carousel-messages
+export interface OutboundCarousel {
+  type: 'carousel';
+  headerText?: string;
+  bodyText?: string;
+  cards: Array<{
+    imageUrl: string;
+    bodyText: string;
+    buttons: Array<{ id: string; title: string }>;
+  }>;
+}
+
 export type OutboundMessage =
   | OutboundText
   | OutboundImage
   | OutboundInteractiveButtons
   | OutboundInteractiveList
   | OutboundCtaUrl
-  | OutboundTemplate;
+  | OutboundTemplate
+  | OutboundCarousel;

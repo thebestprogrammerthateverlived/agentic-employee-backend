@@ -3,6 +3,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { AgentModule } from '../agent/agent.module';
 import { AuthModule } from '../auth/auth.module';
 import { ConversationsModule } from '../conversations/conversations.module';
+import { MarketingModule } from '../marketing/marketing.module';
 import { QueueModule } from '../queue';
 import { ControlRouterService } from './control-router.service';
 import { ConversationalComponentsService } from './conversational-components.service';
@@ -31,6 +32,7 @@ import { MigrationService } from './migration/migration.service';
 import { PhoneLifecycleService } from './phone-lifecycle.service';
 import { ReconciliationSchedulerService } from './reconciliation-scheduler.service';
 import { RegistrationDeadlineSchedulerService } from './registration-deadline-scheduler.service';
+import { TemplateGuardrailsService } from './template-guardrails.service';
 
 @Module({
   // AuthModule exposes JwtStrategy used by the JwtAuthGuard on the dashboard
@@ -45,6 +47,7 @@ import { RegistrationDeadlineSchedulerService } from './registration-deadline-sc
     forwardRef(() => QueueModule),
     AgentModule,
     forwardRef(() => ConversationsModule),
+    MarketingModule,
   ],
   controllers: [
     WhatsappWebhookController,
@@ -76,6 +79,7 @@ import { RegistrationDeadlineSchedulerService } from './registration-deadline-sc
     PhoneLifecycleService,
     ReconciliationSchedulerService,
     RegistrationDeadlineSchedulerService,
+    TemplateGuardrailsService,
   ],
   // Other modules can reuse the Meta wrapper / templates service / events
   // recorder without re-importing the controllers.

@@ -401,3 +401,72 @@ export function createShowChoicesTool(collector: PresentationCollector) {
     },
   );
 }
+
+/**
+ * show_product_carousel — swipeable image cards for browsing products. Shows 2–10
+ * products with their photos, prices, and action buttons (Buy/More info). Use
+ * when showing products for a category AND ≥2 have images — more engaging than a
+ * text list. Falls back to show_product_menu when <2 have images.
+ */
+export function createShowProductCarouselTool(
+  source: InventorySource,
+  businessId: string,
+  collector: PresentationCollector,
+) {
+  return tool(
+    async ({ intro, product_ids }) => {
+      const products = await resolveProducts(source, businessId, product_ids ?? []);
+      // Only products WITH images can be in a carousel (each card needs an image
+      // header). If <2 have images, fall back to the text-list menu.
+      const withImages = products.filter((p) => isHttpUrl(p.imageUrl));
+      if (withImages.length < 2) {
+        // Fall back to show_product_menu (text list)
+        const menu = buildProductMenuMessage(products, { intro });
+        if (!menu) {
+          return 'No matching products in the catalogue — reply in plain text with available categories instead.';
+        }
+        collector.messages.push(menu);
+        return `Not enough product images for a carousel (need ≥2, have ${withImages.length}) — shown a text menu of ${products.length} product(s) instead. The customer sees it now — keep your text reply empty or a single short line.`;
+      }
+      // Build carousel (limit to 10 cards per Meta's constraint)
+      const cards = withImages.slice(0, 10).map((p) => ({
+        imageUrl: p.imageUrl!,
+        bodyText: `${p.name}\n${formatNaira(p.price)}`,
+        buttons: [
+          { id: slugId('buy', p.id), title: 'Buy now' },
+          { id: slugId('info', p.id), title: 'More info' },
+        ],
+      }));
+      collector.messages.push({
+        type: 'carousel',
+        bodyText: intro || 'Swipe to browse:',
+        cards,
+      });
+      return `Shown a swipeable product carousel with ${cards.length} item(s): ${withImages
+        .slice(0, 10)
+        .map((p) => p.name)
+        .join(', ')}. Each card has the product photo, price, and Buy/More info buttons. The customer sees it now — keep your text reply empty or a single short line.`;
+    },
+    {
+      name: 'show_product_carousel',
+      description:
+        'Show the customer a SWIPEABLE IMAGE CAROUSEL of 2–10 products. Each card shows the product photo, name, price, and Buy/More info buttons. ' +
+        'Use when showing products for a category AND ≥2 have images — more engaging than a text list. ' +
+        'Pass product_ids from a previous check_inventory or list_products result; price and image are pulled from the catalogue automatically. ' +
+        'If <2 products have images, this will automatically fall back to show_product_menu (text list). Do NOT also list the products in your text reply.',
+      schema: z.object({
+        intro: z
+          .string()
+          .optional()
+          .describe(
+            'One short friendly line shown above the carousel (e.g. "Here are our best-selling sneakers:").',
+          ),
+        product_ids: z
+          .array(z.string())
+          .describe(
+            'Product ids (or exact names) to show, from a prior inventory tool result. Up to 10 items.',
+          ),
+      }),
+    },
+  );
+}

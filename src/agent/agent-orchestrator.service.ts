@@ -28,6 +28,7 @@ import {
   type ParsedSlashCommand,
 } from '../whatsapp/slash-commands';
 import { PaymentService } from '../payment/payment.service';
+import { MeteringService } from '../billing/services/metering.service';
 import {
   buildConfirmationCard,
   CHECKOUT_TTL_SECONDS,
@@ -83,6 +84,8 @@ export class AgentOrchestratorService {
     // (same pattern AgentGraphService uses for the payment tools). Turns a
     // confirmed native-cart checkout into a Flutterwave split payment link.
     private readonly payment: PaymentService,
+    // MeteringService from BillingModule — records AI_ASSISTANT usage for billing
+    private readonly metering: MeteringService,
   ) {}
 
   async processMessage(params: {
@@ -127,6 +130,7 @@ export class AgentOrchestratorService {
         faq: true,
         customInstructions: true,
         isLive: true,
+        servicesPausedAt: true,
       },
     });
 
@@ -140,6 +144,16 @@ export class AgentOrchestratorService {
     if (!business.isLive) {
       return {
         responseText: "This store isn't taking orders yet. Please check back later!",
+        responseType: 'text',
+      };
+    }
+
+    // Services paused (dunning — card charge failures). Agent is offline until
+    // the owner resolves the billing issue.
+    if (business.servicesPausedAt) {
+      return {
+        responseText:
+          "We're experiencing a billing issue with this business. The store owner has been notified. Please try again later.",
         responseType: 'text',
       };
     }
@@ -222,9 +236,9 @@ export class AgentOrchestratorService {
 
     // Deterministic category browse: when the customer's message is exactly a
     // category name (they tapped a category row, or typed "Footwear"), show that
-    // category's products as a REAL tappable menu — don't rely on the LLM to call
-    // show_product_menu (Haiku sometimes types the list as text instead). This
-    // makes the core browse path reliable.
+    // category's products as a REAL carousel (if ≥2 have images) or menu — don't
+    // rely on the LLM to call show_product_carousel (Haiku sometimes types the list
+    // as text instead). This makes the core browse path reliable.
     const catMatch = categories.find(
       (c) => c.trim().toLowerCase() === messageContent.trim().toLowerCase(),
     );
@@ -233,6 +247,34 @@ export class AgentOrchestratorService {
       const inCat = all.filter(
         (p) => (p.category ?? '').toLowerCase() === catMatch.toLowerCase(),
       );
+      // Check how many products have valid image URLs
+      const withImages = inCat.filter(
+        (p) => p.imageUrl && /^https?:\/\//i.test(p.imageUrl),
+      );
+      // If ≥2 have images, build a carousel (more engaging); else fall back to
+      // the text menu
+      if (withImages.length >= 2) {
+        const cards = withImages.slice(0, 10).map((p) => ({
+          imageUrl: p.imageUrl!,
+          bodyText: `${p.name}\n${formatNaira(p.price)}`,
+          buttons: [
+            { id: `buy:${p.id}`, title: 'Buy now' },
+            { id: `info:${p.id}`, title: 'More info' },
+          ],
+        }));
+        return {
+          responseText: '',
+          responseType: 'text',
+          richMessages: [
+            {
+              type: 'carousel',
+              bodyText: `Here's our ${catMatch.toLowerCase()} — swipe to browse 👇`,
+              cards,
+            },
+          ],
+        };
+      }
+      // <2 images → text menu
       const menu = buildProductMenuMessage(inCat, {
         intro: `Here's our ${catMatch.toLowerCase()} — tap one to see it 👇`,
         footer:
@@ -295,6 +337,16 @@ export class AgentOrchestratorService {
     state.turnCount += 1;
 
     const result = await this.graph.run(state);
+
+    // Record AI_ASSISTANT usage for billing (fire-and-forget)
+    if (result.responseText || result.richMessages?.length) {
+      this.metering.recordUsage({
+        businessId,
+        serviceKey: 'AI_ASSISTANT',
+        metadata: { conversationId },
+        dedupKey: `ai_${conversationId}_${state.turnCount}`,
+      }).catch(() => {});
+    }
 
     // Tool-exfil breach escalation (improvement #4) — a customer who steers the
     // LLM into a blocked tool call (rather than tripping an inbound regex) still

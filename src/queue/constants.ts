@@ -10,3 +10,5 @@ export const ORDER_CHECKOUT_QUEUE_NAME = 'order.checkout';
 // Re-engagement: send a free-form message to a CUSTOMER (cancel notice, in-window
 // nudge). The worker gates on the 24h window (free-form is window-only per Meta).
 export const CUSTOMER_NOTIFY_QUEUE_NAME = 'customer.notify';
+export const BILLING_WITHDRAWAL_QUEUE_NAME = 'billing.withdrawal';
+export const BILLING_DUNNING_QUEUE_NAME = 'billing.dunning';

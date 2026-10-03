@@ -21,6 +21,7 @@ import {
 } from './whatsapp-rate-limit.exceptions';
 import { toE164 } from './phone.util';
 import type {
+  OutboundCarousel,
   OutboundCtaUrl,
   OutboundImage,
   OutboundInteractiveButtons,
@@ -405,6 +406,8 @@ export class WhatsappSenderService {
         return this.ctaUrlPayload(base, msg);
       case 'template':
         return this.templatePayload(base, msg);
+      case 'carousel':
+        return this.carouselPayload(base, msg);
     }
   }
 
@@ -522,5 +525,48 @@ export class WhatsappSenderService {
         ...(msg.components ? { components: msg.components } : {}),
       },
     };
+  }
+
+  private carouselPayload(base: object, msg: OutboundCarousel): unknown {
+    // Enforce Meta's carousel limits: 2–10 cards, each with an image header
+    // (required), body text (≤160 chars), and up to 3 quick_reply buttons
+    // (titles ≤20 chars). Carousel-level header/body are optional.
+    if (msg.cards.length < 2) {
+      throw new InternalServerErrorException(
+        `Meta carousel: min 2 cards (got ${msg.cards.length})`,
+      );
+    }
+    if (msg.cards.length > 10) {
+      throw new InternalServerErrorException(
+        `Meta carousel: max 10 cards (got ${msg.cards.length})`,
+      );
+    }
+    const payload: any = {
+      ...base,
+      type: 'interactive',
+      interactive: {
+        type: 'carousel',
+        action: {
+          cards: msg.cards.map((card) => ({
+            header: {
+              type: 'image',
+              image: { link: card.imageUrl },
+            },
+            body: { text: card.bodyText.slice(0, 160) },
+            buttons: card.buttons.slice(0, 3).map((btn) => ({
+              type: 'quick_reply',
+              reply: { id: btn.id, title: btn.title.slice(0, 20) },
+            })),
+          })),
+        },
+      },
+    };
+    if (msg.headerText) {
+      payload.interactive.header = { type: 'text', text: msg.headerText };
+    }
+    if (msg.bodyText) {
+      payload.interactive.body = { text: msg.bodyText };
+    }
+    return payload;
   }
 }

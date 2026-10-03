@@ -35,6 +35,7 @@ import { WhatsappSignatureGuard } from './whatsapp-signature.guard';
 import { WhatsappStatusService } from './whatsapp-status.service';
 import { PhoneLifecycleService } from './phone-lifecycle.service';
 import { CoexistenceSyncQueue } from './coexistence/coexistence-sync.queue';
+import { TemplateGuardrailsService } from './template-guardrails.service';
 
 interface VerifyQuery {
   'hub.mode'?: string;
@@ -67,6 +68,7 @@ export class WhatsappWebhookController {
     private readonly coexQueue: CoexistenceSyncQueue,
     private readonly credResolver: WhatsappCredentialResolver,
     private readonly phoneLifecycle: PhoneLifecycleService,
+    private readonly templateGuardrails: TemplateGuardrailsService,
   ) {}
 
   /**
@@ -154,6 +156,10 @@ export class WhatsappWebhookController {
             summary,
           });
         }
+
+        // Stage 7: actionable template status handling (notify owner, suggest fixes)
+        const payload = change.value as unknown as Record<string, unknown>;
+        await this.templateGuardrails.handleStatusUpdate(wabaId, payload);
       }
       return;
     }
@@ -234,8 +240,14 @@ export class WhatsappWebhookController {
       await this.events.record(APP_LEVEL_BUSINESS_ID, {
         eventType: 'message_template_quality_update',
         signatureValid: true,
-        summary: 'received (log-only)',
+        summary: this.summarizeTemplateQualityUpdate(change),
       });
+
+      // Stage 7: actionable template quality handling (notify owner on degradation)
+      if (wabaId) {
+        const payload = change.value as unknown as Record<string, unknown>;
+        await this.templateGuardrails.handleQualityUpdate(wabaId, payload);
+      }
       return;
     }
 
@@ -325,6 +337,16 @@ export class WhatsappWebhookController {
     const event = (v.event as string) ?? '?';
     const reason = v.reason as string | undefined;
     return reason ? `${name}: ${event} (${reason})` : `${name}: ${event}`;
+  }
+
+  private summarizeTemplateQualityUpdate(change: WebhookChange): string {
+    // Meta's payload for template quality events is:
+    //   value: { previous_quality_score, new_quality_score, message_template_id, message_template_name, message_template_language }
+    const v = (change.value ?? {}) as unknown as Record<string, unknown>;
+    const name = (v.message_template_name as string) ?? '?';
+    const prev = (v.previous_quality_score as string) ?? '?';
+    const current = (v.new_quality_score as string) ?? '?';
+    return `${name}: ${prev}→${current}`;
   }
 
   // ---------------------------------------------------------------------------

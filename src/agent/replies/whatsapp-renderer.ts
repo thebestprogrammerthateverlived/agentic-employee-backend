@@ -83,6 +83,21 @@ export function renderForWhatsapp(reply: AgentReply): OutboundMessage {
         buttons: asButtons(reply.buttons),
       };
 
+    case 'carousel':
+      return {
+        type: 'carousel',
+        ...(reply.headerText ? { headerText: truncate(reply.headerText, HEADER_MAX) } : {}),
+        ...(reply.bodyText ? { bodyText: truncate(reply.bodyText, BODY_MAX) } : {}),
+        cards: reply.cards.map((card) => ({
+          imageUrl: card.imageUrl,
+          bodyText: truncate(card.bodyText, 160),
+          buttons: card.buttons.slice(0, 3).map((btn) => ({
+            id: btn.id,
+            title: truncate(btn.title, BTN_TITLE_MAX),
+          })),
+        })),
+      };
+
     case 'menu':
       return {
         type: 'interactive_list',
@@ -142,6 +157,13 @@ export function describeRichMessage(msg: OutboundMessage): string {
       const photo = msg.headerImageUrl ? '[photo] ' : '';
       return `${photo}${msg.body}\n[buttons: ${labels}]`;
     }
+    case 'carousel': {
+      const items = msg.cards
+        .map((c) => c.bodyText.split('\n')[0])
+        .join(' · ');
+      const intro = msg.bodyText || msg.headerText || 'Product carousel';
+      return `${intro}\n[carousel: ${items}]`;
+    }
     case 'interactive_list': {
       const rows = msg.sections
         .flatMap((s) => s.rows)
@@ -165,6 +187,8 @@ export function richMessageType(msg: OutboundMessage): string {
       return 'image';
     case 'interactive_buttons':
       return 'buttons';
+    case 'carousel':
+      return 'carousel';
     case 'interactive_list':
       return 'list';
     case 'cta_url':
@@ -179,6 +203,10 @@ export function richMessageImageUrl(msg: OutboundMessage): string | null {
   if (msg.type === 'image') return msg.link;
   if (msg.type === 'interactive_buttons' && msg.headerImageUrl) {
     return msg.headerImageUrl;
+  }
+  if (msg.type === 'carousel' && msg.cards.length > 0) {
+    // Return the first card's image for Message.attachments
+    return msg.cards[0].imageUrl;
   }
   return null;
 }

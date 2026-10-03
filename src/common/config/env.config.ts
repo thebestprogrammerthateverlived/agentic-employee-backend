@@ -143,4 +143,24 @@ export interface EnvConfig {
   // Stage 5 — migration from another BSP. Default false; enable after advanced
   // access for whatsapp_business_management is granted on the Meta App Dashboard.
   MIGRATION_ENABLED: boolean;
+
+  // ---- Service billing. Prices are in NGN whole numbers.
+  AI_ASSISTANT_PRICE_NGN: number;
+  AI_ASSISTANT_COST_NGN: number;
+  OUTREACH_PRICE_NGN: number;
+  OUTREACH_COST_NGN: number;
+  CATALOG_FREE_PRODUCTS: number;
+  CATALOG_BLOCK_SIZE: number;
+  CATALOG_BLOCK_PRICE_NGN: number;
+  SALES_INSIGHTS_BASE_PRICE_NGN: number;
+  SALES_INSIGHTS_ORDER_BLOCK: number;
+  SALES_INSIGHTS_BLOCK_PRICE_NGN: number;
+  STAFF_SEAT_PRICE_NGN: number;
+  EXTRA_NUMBER_PRICE_NGN: number;
+  FREE_WHATSAPP_NUMBERS: number;
+  ADMIN_REVIEW_THRESHOLD_NGN: number;
+  MIN_WITHDRAWAL_BALANCE_NGN: number;
+
+  // Auto-payout after N days of no withdrawals. Default 60 days.
+  AUTO_PAYOUT_DAYS: number;
 }

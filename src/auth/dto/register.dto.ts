@@ -11,10 +11,12 @@ export class RegisterDto {
   @MaxLength(255)
   email!: string;
 
-  // 12+ chars to discourage weak passwords; we hash with bcryptjs.
   @IsString()
   @MinLength(12)
   @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{12,}$/, {
+    message: 'Password must be at least 12 characters with uppercase, lowercase, and a digit',
+  })
   password!: string;
 
   @IsString()

@@ -24,7 +24,12 @@ async function bootstrap(): Promise<void> {
       // verif-hash) read req.rawBody.
       bodyLimit: 1024 * 1024, // 1 MB default; bulk-upload route overrides.
     }),
-    { bufferLogs: true },
+    {
+      bufferLogs: true,
+      logger: process.env.NODE_ENV === 'production'
+        ? undefined
+        : ['error', 'warn', 'log'],
+    },
   );
 
   // Cloud Run reads structured JSON on stdout and hoists `severity` into the

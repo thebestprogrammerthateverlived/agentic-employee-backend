@@ -60,23 +60,25 @@ export class AuthController {
   @Post('register')
   async register(
     @Body() dto: RegisterDto,
+    @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<{ accessToken: string; businessId: string }> {
-    const { accessToken, refreshToken, businessId } =
-      await this.auth.register(dto);
+  ): Promise<{ accessToken: string; businessId: string; userId: string }> {
+    const { accessToken, refreshToken, businessId, userId } =
+      await this.auth.register(dto, req.ip);
     this.setRefreshCookie(reply, refreshToken);
-    return { accessToken, businessId };
+    return { accessToken, businessId, userId };
   }
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() dto: LoginDto,
+    @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<{ accessToken: string; businessId: string }> {
-    const { accessToken, refreshToken, businessId } = await this.auth.login(dto);
+  ): Promise<{ accessToken: string; businessId: string; userId: string }> {
+    const { accessToken, refreshToken, businessId, userId } = await this.auth.login(dto, req.ip);
     this.setRefreshCookie(reply, refreshToken);
-    return { accessToken, businessId };
+    return { accessToken, businessId, userId };
   }
 
   // Public (like login): always 200 with a generic body so callers can't probe

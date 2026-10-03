@@ -109,13 +109,30 @@ export interface AgentReplyLink {
   footer?: string;
 }
 
+/**
+ * Swipeable product image carousel (2–10 cards). Each card has an image, body
+ * text, and action buttons. Use when showing products for a category and ≥2
+ * have images — more engaging than a text list.
+ */
+export interface AgentReplyCarousel {
+  type: 'carousel';
+  headerText?: string;
+  bodyText?: string;
+  cards: Array<{
+    imageUrl: string;
+    bodyText: string;
+    buttons: AgentReplyItem[];
+  }>;
+}
+
 export type AgentReply =
   | AgentReplyText
   | AgentReplyImage
   | AgentReplyCard
   | AgentReplyMenu
   | AgentReplyChoices
-  | AgentReplyLink;
+  | AgentReplyLink
+  | AgentReplyCarousel;
 
 // ---------------------------------------------------------------------------
 // Agent memory notes
@@ -148,6 +165,8 @@ export function richMemoryNote(reply: AgentReply): string {
     case 'card':
       return reply.imageUrl ? NOTE_CARD : NOTE_OPTIONS;
     case 'menu':
+      return NOTE_MENU;
+    case 'carousel':
       return NOTE_MENU;
     case 'choices':
       return reply.items.length > 3 ? NOTE_MENU : NOTE_OPTIONS;

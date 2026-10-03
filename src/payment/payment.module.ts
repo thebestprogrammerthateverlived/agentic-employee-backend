@@ -1,5 +1,6 @@
-import { Global, Module } from '@nestjs/common';
+import { Global, Module, forwardRef } from '@nestjs/common';
 
+import { BillingModule } from '../billing/billing.module';
 import { QueueModule } from '../queue/queue.module';
 import { FlutterwaveProvider } from './flutterwave.provider';
 import { PAYMENT_PROVIDER } from './interfaces/payment-provider.interface';
@@ -32,7 +33,7 @@ import { PaymentWebhookController } from './payment-webhook.controller';
  */
 @Global()
 @Module({
-  imports: [QueueModule],
+  imports: [QueueModule, forwardRef(() => BillingModule)],
   controllers: [PaymentController, PaymentWebhookController],
   providers: [
     PaymentAccountService,

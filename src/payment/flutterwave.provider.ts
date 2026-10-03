@@ -370,6 +370,84 @@ export class FlutterwaveProvider implements PaymentProvider {
     return { refundId: id, status, raw: res };
   }
 
+  /**
+   * Create a Flutterwave transfer (payout).
+   *   POST https://api.flutterwave.com/v3/transfers
+   *   { account_bank, account_number, amount, narration, reference, currency, debit_currency }
+   * Returns { transferId, reference, status, raw }.
+   * Verified against https://developer.flutterwave.com/v3.0/reference/create-transfer.
+   */
+  async createTransfer(input: {
+    accountBank: string;
+    accountNumber: string;
+    amount: number;
+    narration: string;
+    reference: string;
+    currency?: string;
+  }): Promise<{ transferId: number; reference: string; status: string; raw: unknown }> {
+    if (this.isMock) {
+      this.logger.warn(`[MOCK] createTransfer ${input.reference} → transferId=999`);
+      return { transferId: 999, reference: input.reference, status: 'NEW', raw: { mock: true } };
+    }
+
+    const res = await this.request<{
+      data: { id: number; reference: string; status: string };
+    }>('POST', '/transfers', {
+      account_bank: input.accountBank,
+      account_number: input.accountNumber,
+      amount: input.amount,
+      narration: input.narration,
+      currency: input.currency ?? 'NGN',
+      reference: input.reference,
+      debit_currency: 'NGN',
+    });
+
+    return {
+      transferId: res.data.id,
+      reference: res.data.reference,
+      status: res.data.status,
+      raw: res,
+    };
+  }
+
+  /**
+   * Charge a tokenized card.
+   *   POST https://api.flutterwave.com/v3/tokenized-charges
+   *   { token, email, currency, amount, tx_ref, narration }
+   * Returns { transactionId, status, raw }.
+   * Verified against https://developer.flutterwave.com/v3.0/reference/tokenized-charges.
+   */
+  async chargeTokenizedCard(input: {
+    token: string;
+    email: string;
+    amount: number;
+    currency?: string;
+    txRef: string;
+    narration?: string;
+  }): Promise<{ transactionId: number; status: string; raw: unknown }> {
+    if (this.isMock) {
+      this.logger.warn(`[MOCK] chargeTokenizedCard ${input.txRef} → transactionId=888`);
+      return { transactionId: 888, status: 'successful', raw: { mock: true } };
+    }
+
+    const res = await this.request<{
+      data: { id: number; status: string };
+    }>('POST', '/tokenized-charges', {
+      token: input.token,
+      email: input.email,
+      currency: input.currency ?? 'NGN',
+      amount: input.amount,
+      tx_ref: input.txRef,
+      narration: input.narration,
+    });
+
+    return {
+      transactionId: res.data.id,
+      status: res.data.status,
+      raw: res,
+    };
+  }
+
   verifyWebhookSignature(signatureHeader: string | undefined): boolean {
     const expected = this.config.get('FLUTTERWAVE_WEBHOOK_HASH', {
       infer: true,

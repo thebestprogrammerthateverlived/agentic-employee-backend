@@ -28,6 +28,7 @@ import {
   createShowCategoryMenuTool,
   createShowChoicesTool,
   createShowProductCardTool,
+  createShowProductCarouselTool,
   createShowProductMenuTool,
   sanitizeAssistantMarkupForLlm,
   stripRichMarkupFromText,
@@ -273,7 +274,7 @@ export class AgentGraphService {
     // catalogue (grounding), so the LLM can't invent prices or images.
     const presentation = createPresentationCollector();
     if (!merchantOwnsCatalogue) {
-      // These three resolve products from OUR InventorySource, so they'd draw
+      // These four resolve products from OUR InventorySource, so they'd draw
       // beautiful cards full of the wrong catalogue for a merchant-connected
       // seller. Rich display of a merchant's own products needs the presentation
       // tools to accept records rather than look them up — a real piece of work,
@@ -283,6 +284,7 @@ export class AgentGraphService {
         createShowCategoryMenuTool(this.inventorySource, state.businessId, presentation),
         createShowProductMenuTool(this.inventorySource, state.businessId, presentation),
         createShowProductCardTool(this.inventorySource, state.businessId, presentation),
+        createShowProductCarouselTool(this.inventorySource, state.businessId, presentation),
       );
     }
     // Content-free, so it's safe either way.

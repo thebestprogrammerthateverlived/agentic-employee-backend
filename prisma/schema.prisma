@@ -147,6 +147,26 @@ enum NotificationType {
   ACCOUNT_REVIEW_REJECTED
   CAPABILITY_CHANGED
   RECONCILIATION_ALERT
+  // Stage 7 — WhatsApp template guardrails.
+  TEMPLATE_QUALITY_DEGRADED
+  TEMPLATE_REJECTED
+  TEMPLATE_PAUSED
+  // Service billing
+  SERVICE_ENABLED
+  SERVICE_DISABLED
+  SERVICE_BILLED
+  PAYOUT_COMPLETED
+  AI_ASSISTANT_PAUSED_FOR_DEFICIT
+  WITHDRAWAL_REQUESTED
+  WITHDRAWAL_APPROVED
+  WITHDRAWAL_REJECTED
+  CONVERSATION_CAP_WARNING
+  // Dunning (Phase 4)
+  CARD_CHARGE_FAILED
+  CARD_UPDATE_REQUIRED
+  SERVICES_DEGRADED
+  SERVICES_SUSPENDED
+  SERVICES_RESUMED
 }
 
 enum NotificationChannel {
@@ -170,13 +190,156 @@ enum MigrationCase {
   SHARED_WABA
 }
 
-// ---------- Organization (1 business each in MVP; org model is Phase 2) ----------
+// ---------- Service billing ----------
+
+enum PricingModel {
+  PER_USE
+  FLAT_MONTHLY
+  TIERED_MONTHLY
+}
+
+enum LedgerEntryType {
+  SALE_CREDIT
+  FLW_FEE_DEBIT
+  SERVICE_CHARGE_DEBIT
+  WITHDRAWAL_DEBIT
+  ADJUSTMENT_CREDIT
+  CARD_TOPUP_CREDIT
+}
+
+enum WithdrawalStatus {
+  PENDING_AUTO
+  PENDING_REVIEW
+  APPROVED
+  COMPLETED
+  REJECTED
+  FAILED
+}
+
+// ---------- User (real account identity, Phase 9) ----------
+//
+// The new auth model. Each User can be a member of multiple Organizations and a
+// staff member on multiple Businesses. Replaces Business as the account entity.
+// Business.ownerEmail / passwordHash / tokenVersion are legacy — kept for dual-read
+// during the migration period, then dropped.
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  phone         String?  @unique
+  firstName     String?
+  lastName      String?
+  tokenVersion  Int      @default(0)
+  totpSecret    String?
+  totpEnabled   Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Password reset (transient). Token is high-entropy random, stored as a
+  // SHA-256 hash so it can be looked up directly (a logged-out user only sends
+  // the raw token). Cleared on use; expiry enforced in AuthService.
+  passwordResetTokenHash String?
+  passwordResetExpiresAt DateTime?
+
+  organizationMembers OrganizationMember[]
+  businessStaff       BusinessStaff[]
+  staffInvitesSent    StaffInvite[]       @relation("InvitedBy")
+
+  @@index([email])
+}
+
+// ---------- Organization (1 business each in MVP; org model is Phase 9) ----------
+//
+// Holds one or more Businesses. Each User joins as an OrganizationMember (OWNER | MEMBER).
+// In Phase 1 one Organization is auto-created per Business during the data migration;
+// Phase 2 enables multi-business orgs.
 
 model Organization {
-  id         String     @id @default(cuid())
-  name       String
+  id             String   @id @default(cuid())
+  name           String
+  billingEmail   String?
+  cardTokenEnc   String?  // Phase 3: org-level card for multi-business billing
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  members    OrganizationMember[]
   businesses Business[]
-  createdAt  DateTime   @default(now())
+}
+
+// ---------- OrganizationMember (user membership in an org) ----------
+
+model OrganizationMember {
+  id             String       @id @default(cuid())
+  userId         String
+  user           User         @relation(fields: [userId], references: [id])
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  role           String       @default("OWNER") // OWNER | MEMBER
+  createdAt      DateTime     @default(now())
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+}
+
+// ---------- BusinessStaff (user access to a specific business) ----------
+//
+// Per-business staff roles. A User who is an OrganizationMember gets implicit owner
+// access to all the org's businesses; BusinessStaff is for granular delegation within
+// a business. roleId is optional (custom role); permissions is the flattened list.
+
+model BusinessStaff {
+  id              String     @id @default(cuid())
+  userId          String
+  user            User       @relation(fields: [userId], references: [id])
+  businessId      String
+  business        Business   @relation(fields: [businessId], references: [id])
+  roleId          String?
+  role            StaffRole? @relation(fields: [roleId], references: [id])
+  permissions     String[]   @default([])
+  invitedByUserId String?
+  invitedAt       DateTime   @default(now())
+  acceptedAt      DateTime?
+  revokedAt       DateTime?
+
+  @@unique([userId, businessId])
+  @@index([businessId])
+}
+
+// ---------- StaffRole (custom role templates per business) ----------
+
+model StaffRole {
+  id          String   @id @default(cuid())
+  businessId  String
+  business    Business @relation(fields: [businessId], references: [id])
+  name        String
+  description String?
+  permissions String[] @default([])
+  createdAt   DateTime @default(now())
+
+  staff BusinessStaff[]
+
+  @@unique([businessId, name])
+}
+
+// ---------- StaffInvite (pending staff invitations) ----------
+
+model StaffInvite {
+  id              String    @id @default(cuid())
+  businessId      String
+  business        Business  @relation(fields: [businessId], references: [id])
+  email           String
+  roleId          String?
+  permissions     String[]  @default([])
+  invitedByUserId String
+  invitedBy       User      @relation("InvitedBy", fields: [invitedByUserId], references: [id])
+  token           String    @unique
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([businessId])
+  @@index([token])
 }
 
 // ---------- Business (tenant) ----------
@@ -192,6 +355,10 @@ model Business {
   ownerWhatsappVerified Boolean @default(false)
   ownerWaVerifyCodeHash String? // transient, hashed
   passwordHash          String
+
+  // Phase 9: link to the User created from this Business during migration.
+  // Nullable so existing businesses aren't broken; populated by the data migration script.
+  migratedToUserId String?
   businessName          String
 
   // Password reset (transient). Token is high-entropy random, stored as a
@@ -363,11 +530,51 @@ model Business {
   // Stage 5 — records which BSP this seller migrated from (if any).
   migratedFromProvider String?
 
+  freeWhatsappNumbers Int @default(2)
+
+  // KYC / BVN verification. bvnVerified gates withdrawals, card capture,
+  // and enabling paid services. Verified through Flutterwave's consent-based
+  // BVN API (NIBSS portal redirect). We store the verified name + DOB for
+  // dispute resolution, never the raw BVN.
+  bvnVerified    Boolean   @default(false)
+  bvnVerifiedAt  DateTime?
+  bvnFirstName   String?
+  bvnLastName    String?
+  bvnDateOfBirth String?
+  kycTier        String    @default("BASIC") // BASIC / STANDARD / ENHANCED
+
+  // Card on file (Phase 3). One card per business, encrypted via EncryptionService.
+  // Used for hybrid charging: proceeds-first, card-fallback.
+  cardTokenEnc         String?
+  cardLast4            String?
+  cardBrand            String?
+  cardExpiryMonth      Int?
+  cardExpiryYear       Int?
+  cardConsentGrantedAt DateTime?  // NDPA 2023 consent timestamp
+  cardFailCount        Int       @default(0)
+  cardLastFailedAt     DateTime?
+  cardHardDecline      Boolean   @default(false)
+
+  // Dunning / service pause (Phase 4). When card charges fail repeatedly,
+  // services degrade then suspend. Cleared on successful payment.
+  servicesPausedAt     DateTime?
+  servicesPausedReason String?
+
   onboardingAttempts  OnboardingAttempt[]
   migrationAttempts   MigrationAttempt[]
   coexistenceSyncs    CoexistenceSync[]
-  businessContacts    BusinessContact[]
-  whatsappAccounts    WhatsappAccount[]
+  businessServices    BusinessService[]
+  serviceUsageEvents  ServiceUsageEvent[]
+  ledgerEntries       LedgerEntry[]
+  withdrawalRequests  WithdrawalRequest[]
+  serviceFeedback          ServiceFeedback[]
+  businessContacts         BusinessContact[]
+  whatsappAccounts         WhatsappAccount[]
+  dunningAttempts          DunningAttempt[]
+  kycVerificationAttempts  KycVerificationAttempt[]
+  staffMembers             BusinessStaff[]
+  staffRoles               StaffRole[]
+  staffInvites             StaffInvite[]
   createdAt           DateTime                @default(now())
   updatedAt           DateTime                @updatedAt
 }
@@ -1073,4 +1280,154 @@ model PlatformAdminAuditLog {
   createdAt DateTime @default(now())
 
   @@index([adminId, createdAt])
+}
+
+// ---------- Service billing ----------
+
+model Service {
+  id                 String       @id @default(cuid())
+  key                String       @unique
+  name               String
+  description        String
+  pricingModel       PricingModel
+  unitPriceNgn       Int?
+  flatPriceNgn       Int?
+  realCostNgnPerUnit Int?
+  freeAllowance      Int?
+  blockSize          Int?
+  active             Boolean      @default(true)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+}
+
+model BusinessService {
+  id              String    @id @default(cuid())
+  businessId      String
+  business        Business  @relation(fields: [businessId], references: [id])
+  phoneNumberId   String?
+  serviceKey      String
+  enabledAt       DateTime  @default(now())
+  disabledAt      DateTime?
+  priceSnapshotNgn Int
+  cardTokenEnc    String?
+
+  @@unique([businessId, serviceKey, phoneNumberId])
+  @@index([businessId, serviceKey])
+}
+
+model ServiceUsageEvent {
+  id                  String   @id @default(cuid())
+  businessId          String
+  business            Business @relation(fields: [businessId], references: [id])
+  phoneNumberId       String?
+  serviceKey          String
+  quantity            Int      @default(1)
+  unitPriceNgnSnapshot Int
+  occurredAt          DateTime @default(now())
+  metadata            Json?
+  dedupKey            String?  @unique
+
+  @@index([businessId, serviceKey, occurredAt])
+}
+
+model LedgerEntry {
+  id            String          @id @default(cuid())
+  businessId    String
+  business      Business        @relation(fields: [businessId], references: [id])
+  type          LedgerEntryType
+  amountNgn     Int
+  description   String
+  referenceId   String?
+  referenceType String?
+  createdAt     DateTime        @default(now())
+
+  @@index([businessId, createdAt])
+  @@index([businessId, type, createdAt])
+}
+
+model WithdrawalRequest {
+  id               String           @id @default(cuid())
+  businessId       String
+  business         Business         @relation(fields: [businessId], references: [id])
+  amountNgn        Int
+  feesNgn          Int              @default(0)
+  netAmountNgn     Int
+  status           WithdrawalStatus @default(PENDING_AUTO)
+  bankName         String
+  bankAccountNumber String
+  bankAccountName  String
+  flwTransferId    String?
+  flwTransferRef   String?
+  reviewedByAdminId String?
+  reviewNote       String?
+  requestedAt      DateTime         @default(now())
+  completedAt      DateTime?
+  failureReason    String?
+
+  @@index([businessId, status])
+  @@index([status])
+}
+
+model ServiceFeedback {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id])
+  text       String
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, createdAt])
+}
+
+// ---------- Dunning (card charge retry ladder) ----------
+
+model DunningAttempt {
+  id              String    @id @default(cuid())
+  businessId      String
+  business        Business  @relation(fields: [businessId], references: [id])
+  amountNgn       Int
+  attemptNumber   Int       @default(1)
+  declineType     String?   // "hard" | "soft" | null
+  flwResponseCode String?
+  nextRetryAt     DateTime?
+  resolvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([businessId, createdAt])
+  @@index([nextRetryAt])
+}
+
+// ---------- KYC verification ----------
+
+model KycVerificationAttempt {
+  id            String   @id @default(cuid())
+  businessId    String
+  business      Business @relation(fields: [businessId], references: [id])
+  provider      String   @default("flutterwave")
+  bvn           String?  // stored only during the consent flow, cleared after verification
+  consentUrl    String?
+  consentRef    String?  // Flutterwave reference from the initiate-consent response
+  consentStatus String   @default("PENDING") // PENDING / APPROVED / REJECTED
+  verifiedData  Json?    // sanitised subset of the Flutterwave BVN response (name, DOB, etc.)
+  createdAt     DateTime @default(now())
+  completedAt   DateTime?
+
+  @@index([businessId, createdAt])
+  @@index([consentRef])
+}
+
+// ---------- Marketing leads ----------
+
+model MarketingLead {
+  id                  String    @id @default(cuid())
+  email               String
+  businessName        String
+  refCode             String    @unique
+  source              String    @default("landing_popup")
+  howHeardAboutUs     String?
+  createdAt           DateTime  @default(now())
+  firstContactedAt    DateTime?
+  convertedBusinessId String?
+
+  @@index([refCode])
+  @@index([email])
 }

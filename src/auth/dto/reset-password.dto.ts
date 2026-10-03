@@ -1,4 +1,4 @@
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class ResetPasswordDto {
   @IsString()
@@ -6,9 +6,11 @@ export class ResetPasswordDto {
   @MaxLength(256)
   token!: string;
 
-  // Same policy as registration: 12+ chars, hashed with bcryptjs.
   @IsString()
   @MinLength(12)
   @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{12,}$/, {
+    message: 'Password must be at least 12 characters with uppercase, lowercase, and a digit',
+  })
   password!: string;
 }

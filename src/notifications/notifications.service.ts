@@ -73,6 +73,62 @@ import {
   reconciliationAlertTemplate,
   type ReconciliationAlertPayload,
 } from './templates/reconciliation-alert';
+import {
+  serviceEnabledTemplate,
+  type ServiceEnabledPayload,
+} from './templates/service-enabled';
+import {
+  serviceDisabledTemplate,
+  type ServiceDisabledPayload,
+} from './templates/service-disabled';
+import {
+  serviceBilledTemplate,
+  type ServiceBilledPayload,
+} from './templates/service-billed';
+import {
+  payoutCompletedTemplate,
+  type PayoutCompletedPayload,
+} from './templates/payout-completed';
+import {
+  aiAssistantPausedTemplate,
+  type AiAssistantPausedPayload,
+} from './templates/ai-assistant-paused';
+import {
+  withdrawalRequestedTemplate,
+  type WithdrawalRequestedPayload,
+} from './templates/withdrawal-requested';
+import {
+  templateQualityDegradedTemplate,
+  type TemplateQualityDegradedPayload,
+} from './templates/template-quality-degraded';
+import {
+  templateRejectedTemplate,
+  type TemplateRejectedPayload,
+} from './templates/template-rejected';
+import {
+  templatePausedTemplate,
+  type TemplatePausedPayload,
+} from './templates/template-paused';
+import {
+  cardChargeFailedTemplate,
+  type CardChargeFailedPayload,
+} from './templates/card-charge-failed';
+import {
+  cardUpdateRequiredTemplate,
+  type CardUpdateRequiredPayload,
+} from './templates/card-update-required';
+import {
+  servicesDegradedTemplate,
+  type ServicesDegradedPayload,
+} from './templates/services-degraded';
+import {
+  servicesSuspendedTemplate,
+  type ServicesSuspendedPayload,
+} from './templates/services-suspended';
+import {
+  servicesResumedTemplate,
+  type ServicesResumedPayload,
+} from './templates/services-resumed';
 
 // Discriminated union — keeps the public send() typed end-to-end.
 type AnyPayload =
@@ -93,7 +149,21 @@ type AnyPayload =
   | NameRejectedPayload
   | AccountReviewRejectedPayload
   | CapabilityChangedPayload
-  | ReconciliationAlertPayload;
+  | ReconciliationAlertPayload
+  | ServiceEnabledPayload
+  | ServiceDisabledPayload
+  | ServiceBilledPayload
+  | PayoutCompletedPayload
+  | AiAssistantPausedPayload
+  | WithdrawalRequestedPayload
+  | TemplateQualityDegradedPayload
+  | TemplateRejectedPayload
+  | TemplatePausedPayload
+  | CardChargeFailedPayload
+  | CardUpdateRequiredPayload
+  | ServicesDegradedPayload
+  | ServicesSuspendedPayload
+  | ServicesResumedPayload;
 
 interface RenderedTemplate {
   subject?: string;
@@ -384,6 +454,121 @@ export class NotificationsService {
           ? reconciliationAlertTemplate.email(p)
           : { body: reconciliationAlertTemplate.whatsapp(p).body };
       }
+      case NotificationType.SERVICE_ENABLED: {
+        const p = payload as ServiceEnabledPayload;
+        return channel === NotificationChannel.EMAIL
+          ? serviceEnabledTemplate.email(p)
+          : { body: serviceEnabledTemplate.whatsapp(p).text };
+      }
+      case NotificationType.SERVICE_DISABLED: {
+        const p = payload as ServiceDisabledPayload;
+        return channel === NotificationChannel.EMAIL
+          ? serviceDisabledTemplate.email(p)
+          : { body: serviceDisabledTemplate.whatsapp(p).text };
+      }
+      case NotificationType.SERVICE_BILLED: {
+        const p = payload as ServiceBilledPayload;
+        return channel === NotificationChannel.EMAIL
+          ? serviceBilledTemplate.email(p)
+          : { body: serviceBilledTemplate.whatsapp(p).text };
+      }
+      case NotificationType.PAYOUT_COMPLETED: {
+        const p = payload as PayoutCompletedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? payoutCompletedTemplate.email(p)
+          : { body: payoutCompletedTemplate.whatsapp(p).text };
+      }
+      case NotificationType.AI_ASSISTANT_PAUSED_FOR_DEFICIT: {
+        const p = payload as AiAssistantPausedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? aiAssistantPausedTemplate.email(p)
+          : { body: aiAssistantPausedTemplate.whatsapp(p).text };
+      }
+      case NotificationType.WITHDRAWAL_REQUESTED: {
+        const p = payload as WithdrawalRequestedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? withdrawalRequestedTemplate.email(p)
+          : { body: withdrawalRequestedTemplate.whatsapp(p).text };
+      }
+      case NotificationType.WITHDRAWAL_APPROVED: {
+        return channel === NotificationChannel.EMAIL
+          ? {
+              subject: `Withdrawal approved`,
+              body: `Your withdrawal request has been approved and is being processed.`,
+            }
+          : { body: `✅ Your withdrawal has been approved and is being processed.` };
+      }
+      case NotificationType.WITHDRAWAL_REJECTED: {
+        const p = payload as any;
+        return channel === NotificationChannel.EMAIL
+          ? {
+              subject: `Withdrawal rejected`,
+              body: `Your withdrawal request has been rejected.\n\nReason: ${p.reason ?? 'No reason provided'}`,
+            }
+          : {
+              body: `❌ Your withdrawal was rejected.\n\nReason: ${p.reason ?? 'No reason provided'}`,
+            };
+      }
+      case NotificationType.CONVERSATION_CAP_WARNING: {
+        return channel === NotificationChannel.EMAIL
+          ? {
+              subject: `Conversation limit warning`,
+              body: `You're approaching your monthly conversation limit.\n\nCheck your dashboard for details.`,
+            }
+          : {
+              body: `⚠️ You're approaching your monthly conversation limit. Check your dashboard.`,
+            };
+      }
+      case NotificationType.TEMPLATE_QUALITY_DEGRADED: {
+        const p = payload as TemplateQualityDegradedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? templateQualityDegradedTemplate.email(p)
+          : { body: templateQualityDegradedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.TEMPLATE_REJECTED: {
+        const p = payload as TemplateRejectedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? templateRejectedTemplate.email(p)
+          : { body: templateRejectedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.TEMPLATE_PAUSED: {
+        const p = payload as TemplatePausedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? templatePausedTemplate.email(p)
+          : { body: templatePausedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.CARD_CHARGE_FAILED: {
+        const p = payload as CardChargeFailedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? cardChargeFailedTemplate.email(p)
+          : { body: cardChargeFailedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.CARD_UPDATE_REQUIRED: {
+        const p = payload as CardUpdateRequiredPayload;
+        return channel === NotificationChannel.EMAIL
+          ? cardUpdateRequiredTemplate.email(p)
+          : { body: cardUpdateRequiredTemplate.whatsapp(p).body };
+      }
+      case NotificationType.SERVICES_DEGRADED: {
+        const p = payload as ServicesDegradedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? servicesDegradedTemplate.email(p)
+          : { body: servicesDegradedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.SERVICES_SUSPENDED: {
+        const p = payload as ServicesSuspendedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? servicesSuspendedTemplate.email(p)
+          : { body: servicesSuspendedTemplate.whatsapp(p).body };
+      }
+      case NotificationType.SERVICES_RESUMED: {
+        const p = payload as ServicesResumedPayload;
+        return channel === NotificationChannel.EMAIL
+          ? servicesResumedTemplate.email(p)
+          : { body: servicesResumedTemplate.whatsapp(p).body };
+      }
+      default:
+        throw new Error(`Unknown notification type: ${type}`);
     }
   }
 

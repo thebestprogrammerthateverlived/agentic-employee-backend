@@ -160,6 +160,27 @@ class EnvironmentVariables {
   // flip to true after verifying the backfill matches Business.whatsapp* columns.
   @IsBoolean() PHONE_NUMBER_SCHEMA_ENABLED!: boolean;
   @IsBoolean() MIGRATION_ENABLED!: boolean;
+
+  // ---- Service billing. Prices are in NGN whole numbers. All optional with
+  // sensible defaults so existing .env files don't break.
+  @IsOptional() @IsInt() @Min(0) AI_ASSISTANT_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) AI_ASSISTANT_COST_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) OUTREACH_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) OUTREACH_COST_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) CATALOG_FREE_PRODUCTS!: number;
+  @IsOptional() @IsInt() @Min(1) CATALOG_BLOCK_SIZE!: number;
+  @IsOptional() @IsInt() @Min(0) CATALOG_BLOCK_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) SALES_INSIGHTS_BASE_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(1) SALES_INSIGHTS_ORDER_BLOCK!: number;
+  @IsOptional() @IsInt() @Min(0) SALES_INSIGHTS_BLOCK_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) STAFF_SEAT_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) EXTRA_NUMBER_PRICE_NGN!: number;
+  @IsOptional() @IsInt() @Min(1) FREE_WHATSAPP_NUMBERS!: number;
+  @IsOptional() @IsInt() @Min(0) ADMIN_REVIEW_THRESHOLD_NGN!: number;
+  @IsOptional() @IsInt() @Min(0) MIN_WITHDRAWAL_BALANCE_NGN!: number;
+
+  // Auto-payout after N days of no withdrawals. Optional with default 60.
+  @IsOptional() @IsInt() @Min(1) AUTO_PAYOUT_DAYS!: number;
 }
 
 export function validateEnv(
@@ -227,6 +248,37 @@ export function validateEnv(
       : 0,
     PHONE_NUMBER_SCHEMA_ENABLED: parseBoolean(config.PHONE_NUMBER_SCHEMA_ENABLED, false),
     MIGRATION_ENABLED: parseBoolean(config.MIGRATION_ENABLED, false),
+    // ---- Service billing defaults (NGN whole numbers).
+    AI_ASSISTANT_PRICE_NGN: config.AI_ASSISTANT_PRICE_NGN
+      ? Number(config.AI_ASSISTANT_PRICE_NGN) : 100,
+    AI_ASSISTANT_COST_NGN: config.AI_ASSISTANT_COST_NGN
+      ? Number(config.AI_ASSISTANT_COST_NGN) : 13,
+    OUTREACH_PRICE_NGN: config.OUTREACH_PRICE_NGN
+      ? Number(config.OUTREACH_PRICE_NGN) : 250,
+    OUTREACH_COST_NGN: config.OUTREACH_COST_NGN
+      ? Number(config.OUTREACH_COST_NGN) : 100,
+    CATALOG_FREE_PRODUCTS: config.CATALOG_FREE_PRODUCTS
+      ? Number(config.CATALOG_FREE_PRODUCTS) : 30,
+    CATALOG_BLOCK_SIZE: config.CATALOG_BLOCK_SIZE
+      ? Number(config.CATALOG_BLOCK_SIZE) : 50,
+    CATALOG_BLOCK_PRICE_NGN: config.CATALOG_BLOCK_PRICE_NGN
+      ? Number(config.CATALOG_BLOCK_PRICE_NGN) : 2000,
+    SALES_INSIGHTS_BASE_PRICE_NGN: config.SALES_INSIGHTS_BASE_PRICE_NGN
+      ? Number(config.SALES_INSIGHTS_BASE_PRICE_NGN) : 5000,
+    SALES_INSIGHTS_ORDER_BLOCK: config.SALES_INSIGHTS_ORDER_BLOCK
+      ? Number(config.SALES_INSIGHTS_ORDER_BLOCK) : 200,
+    SALES_INSIGHTS_BLOCK_PRICE_NGN: config.SALES_INSIGHTS_BLOCK_PRICE_NGN
+      ? Number(config.SALES_INSIGHTS_BLOCK_PRICE_NGN) : 2000,
+    STAFF_SEAT_PRICE_NGN: config.STAFF_SEAT_PRICE_NGN
+      ? Number(config.STAFF_SEAT_PRICE_NGN) : 3000,
+    EXTRA_NUMBER_PRICE_NGN: config.EXTRA_NUMBER_PRICE_NGN
+      ? Number(config.EXTRA_NUMBER_PRICE_NGN) : 1500,
+    FREE_WHATSAPP_NUMBERS: config.FREE_WHATSAPP_NUMBERS
+      ? Number(config.FREE_WHATSAPP_NUMBERS) : 2,
+    ADMIN_REVIEW_THRESHOLD_NGN: config.ADMIN_REVIEW_THRESHOLD_NGN
+      ? Number(config.ADMIN_REVIEW_THRESHOLD_NGN) : 50000,
+    MIN_WITHDRAWAL_BALANCE_NGN: config.MIN_WITHDRAWAL_BALANCE_NGN
+      ? Number(config.MIN_WITHDRAWAL_BALANCE_NGN) : 1000,
     WHATSAPP_RATE_LIMIT_ENABLED: parseBoolean(config.WHATSAPP_RATE_LIMIT_ENABLED, true),
     AGENT_DEBOUNCE_WINDOW_MS: config.AGENT_DEBOUNCE_WINDOW_MS
       ? Number(config.AGENT_DEBOUNCE_WINDOW_MS)
@@ -240,6 +292,9 @@ export function validateEnv(
     AGENT_BREACH_TTL_SECONDS: config.AGENT_BREACH_TTL_SECONDS
       ? Number(config.AGENT_BREACH_TTL_SECONDS)
       : 3600,
+    AUTO_PAYOUT_DAYS: config.AUTO_PAYOUT_DAYS
+      ? Number(config.AUTO_PAYOUT_DAYS)
+      : 60,
   };
 
   const validated = plainToInstance(EnvironmentVariables, coerced, {

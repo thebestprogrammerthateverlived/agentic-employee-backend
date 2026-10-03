@@ -101,5 +101,13 @@ export function renderForWeb(reply: AgentReply): WebReply {
         ...(reply.header ? { header: reply.header } : {}),
         ...(reply.footer ? { footer: reply.footer } : {}),
       };
+
+    case 'carousel':
+      return {
+        type: 'menu',
+        body: reply.bodyText ?? 'Browse products',
+        items: reply.cards.map((c) => toOption({ id: c.buttons[0]?.id ?? c.bodyText, title: c.bodyText })),
+        totalCount: reply.cards.length,
+      };
   }
 }

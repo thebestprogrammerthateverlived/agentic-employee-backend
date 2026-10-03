@@ -12,6 +12,8 @@ import { OnboardingModule } from './onboarding/onboarding.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { PaymentModule } from './payment/payment.module';
+import { BillingModule } from './billing/billing.module';
+import { KycModule } from './kyc/kyc.module';
 import { OrdersModule } from './orders/orders.module';
 import { ConversationsModule } from './conversations/conversations.module';
 import { ShippingModule } from './shipping/shipping.module';
@@ -23,6 +25,8 @@ import { AdminModule } from './admin/admin.module';
 import { ReengagementModule } from './reengagement/reengagement.module';
 import { MerchantModule } from './merchant/merchant.module';
 import { WidgetModule } from './widget/widget.module';
+import { MarketingModule } from './marketing/marketing.module';
+import { StaffModule } from './staff/staff.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -41,6 +45,8 @@ import { HealthController } from './health.controller';
     OnboardingModule,
     InventoryModule,
     PaymentModule,
+    BillingModule,
+    KycModule,
     CatalogModule,
     OrdersModule,
     ConversationsModule,
@@ -55,6 +61,8 @@ import { HealthController } from './health.controller';
     // import, avoiding another edge in the Agent/Whatsapp/Queue cycle.
     MerchantModule,
     WidgetModule,
+    MarketingModule,
+    StaffModule,
   ],
   controllers: [HealthController],
 })

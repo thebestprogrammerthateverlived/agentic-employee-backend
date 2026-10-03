@@ -18,6 +18,7 @@ import {
 } from './interfaces/payment-provider.interface';
 import { PaymentAccountService } from './payment-account.service';
 import { PaymentService } from './payment.service';
+import { WithdrawalService } from '../billing/services/withdrawal.service';
 
 /**
  * Flutterwave webhook. The `verif-hash` header is a STATIC dashboard secret
@@ -47,6 +48,8 @@ export class PaymentWebhookController {
     // @Global() RefundsModule means no module import needed; we inject the
     // service directly for the refund.completed branch.
     private readonly refunds: RefundsService,
+    // BillingModule is exported from the main module, so WithdrawalService is available
+    private readonly withdrawals: WithdrawalService,
   ) {}
 
   @Post('flutterwave')
@@ -59,7 +62,9 @@ export class PaymentWebhookController {
       data?: {
         id?: number | string;
         tx_ref?: string;
+        reference?: string;
         status?: string;
+        complete_message?: string;
         // Refund webhooks carry the refund record id; the linked transaction id
         // varies by event name (`flw_ref`, `transaction_id`, etc.). We compare
         // against our stored `flutterwaveRefundId` (= the refund record id).
@@ -73,11 +78,26 @@ export class PaymentWebhookController {
       throw new UnauthorizedException('Invalid webhook signature');
     }
 
+    // Transfer webhook (withdrawal payouts) — must be handled BEFORE the refund branch
+    // since both can have 'transfer.completed' event name.
+    if (body?.event === 'transfer.completed' || body?.event === 'transfer.failed') {
+      const ref = body.data?.reference as string;
+      if (ref?.startsWith('wd-')) {
+        // This is a withdrawal transfer
+        if (body.event === 'transfer.completed' && body.data?.status === 'SUCCESSFUL') {
+          await this.withdrawals.completeTransfer(ref);
+        } else if (body.event === 'transfer.failed' || body.data?.status === 'FAILED') {
+          const reason = (body.data as any)?.complete_message || 'Transfer failed';
+          await this.withdrawals.failTransfer(ref, reason);
+        }
+        return { received: true };
+      }
+    }
+
     // Refund-completed branch. Flutterwave's event name has evolved between
     // schemas; accept both the v3 doc value and the legacy short form.
     if (
       body?.event === 'refund.completed' ||
-      body?.event === 'transfer.completed' ||
       body?.event === 'CHARGE_REFUND_COMPLETED' ||
       body?.event === 'refund.processed'
     ) {

@@ -25,6 +25,28 @@ export enum NotificationType {
   ACCOUNT_REVIEW_REJECTED = 'ACCOUNT_REVIEW_REJECTED',
   CAPABILITY_CHANGED = 'CAPABILITY_CHANGED',
   RECONCILIATION_ALERT = 'RECONCILIATION_ALERT',
+  // Stage 7 — WhatsApp template guardrails.
+  TEMPLATE_QUALITY_DEGRADED = 'TEMPLATE_QUALITY_DEGRADED',
+  TEMPLATE_REJECTED = 'TEMPLATE_REJECTED',
+  TEMPLATE_PAUSED = 'TEMPLATE_PAUSED',
+  // Service billing
+  SERVICE_ENABLED = 'SERVICE_ENABLED',
+  SERVICE_DISABLED = 'SERVICE_DISABLED',
+  SERVICE_BILLED = 'SERVICE_BILLED',
+  PAYOUT_COMPLETED = 'PAYOUT_COMPLETED',
+  PAYOUT_FAILED = 'PAYOUT_FAILED',
+  AI_ASSISTANT_PAUSED_FOR_DEFICIT = 'AI_ASSISTANT_PAUSED_FOR_DEFICIT',
+  CARD_ADDED = 'CARD_ADDED',
+  WITHDRAWAL_REQUESTED = 'WITHDRAWAL_REQUESTED',
+  WITHDRAWAL_APPROVED = 'WITHDRAWAL_APPROVED',
+  WITHDRAWAL_REJECTED = 'WITHDRAWAL_REJECTED',
+  CONVERSATION_CAP_WARNING = 'CONVERSATION_CAP_WARNING',
+  // Dunning (Phase 4)
+  CARD_CHARGE_FAILED = 'CARD_CHARGE_FAILED',
+  CARD_UPDATE_REQUIRED = 'CARD_UPDATE_REQUIRED',
+  SERVICES_DEGRADED = 'SERVICES_DEGRADED',
+  SERVICES_SUSPENDED = 'SERVICES_SUSPENDED',
+  SERVICES_RESUMED = 'SERVICES_RESUMED',
 }
 
 export enum NotificationChannel {
@@ -53,4 +75,24 @@ export const DEFAULT_NOTIFICATION_PREFS: Record<NotificationType, NotificationCh
   [NotificationType.ACCOUNT_REVIEW_REJECTED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
   [NotificationType.CAPABILITY_CHANGED]: [NotificationChannel.EMAIL],
   [NotificationType.RECONCILIATION_ALERT]: [NotificationChannel.EMAIL],
+  [NotificationType.TEMPLATE_QUALITY_DEGRADED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.TEMPLATE_REJECTED]: [NotificationChannel.EMAIL],
+  [NotificationType.TEMPLATE_PAUSED]: [NotificationChannel.EMAIL],
+  [NotificationType.SERVICE_ENABLED]: [NotificationChannel.EMAIL],
+  [NotificationType.SERVICE_DISABLED]: [NotificationChannel.EMAIL],
+  [NotificationType.SERVICE_BILLED]: [NotificationChannel.EMAIL],
+  [NotificationType.PAYOUT_COMPLETED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.PAYOUT_FAILED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.AI_ASSISTANT_PAUSED_FOR_DEFICIT]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.CARD_ADDED]: [NotificationChannel.EMAIL],
+  [NotificationType.WITHDRAWAL_REQUESTED]: [NotificationChannel.EMAIL],
+  [NotificationType.WITHDRAWAL_APPROVED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.WITHDRAWAL_REJECTED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.CONVERSATION_CAP_WARNING]: [NotificationChannel.EMAIL],
+  // Dunning (Phase 4) — billing-critical, always both channels
+  [NotificationType.CARD_CHARGE_FAILED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.CARD_UPDATE_REQUIRED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.SERVICES_DEGRADED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.SERVICES_SUSPENDED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+  [NotificationType.SERVICES_RESUMED]: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
 };

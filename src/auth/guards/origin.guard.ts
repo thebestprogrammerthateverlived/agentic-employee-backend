@@ -24,15 +24,18 @@ export class OriginGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<FastifyRequest>();
-    const allowed = new URL(
-      this.config.get('FRONTEND_URL', { infer: true }),
-    ).origin;
+    const allowed = new Set<string>();
+    allowed.add(
+      new URL(this.config.get('FRONTEND_URL', { infer: true })).origin,
+    );
+    const adminUrl = this.config.get('ADMIN_FRONTEND_URL', { infer: true });
+    if (adminUrl) allowed.add(new URL(adminUrl).origin);
 
     const origin = req.headers.origin;
     const referer = req.headers.referer;
     const source = origin ?? (referer ? safeOrigin(referer) : undefined);
 
-    if (!source || source !== allowed) {
+    if (!source || !allowed.has(source)) {
       throw new ForbiddenException('Cross-origin request rejected');
     }
     return true;

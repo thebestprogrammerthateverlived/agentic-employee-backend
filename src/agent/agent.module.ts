@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 
+import { BillingModule } from '../billing/billing.module';
 import { ConversationsModule } from '../conversations/conversations.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
@@ -38,6 +39,7 @@ import { SupportAgentService } from './support-agent/support-agent.service';
     InventoryModule,
     forwardRef(() => WhatsappModule),
     forwardRef(() => ConversationsModule),
+    forwardRef(() => BillingModule),
   ],
   providers: [
     AgentGraphService,
