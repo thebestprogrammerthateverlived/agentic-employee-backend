@@ -30,14 +30,14 @@ jobs:
             git pull origin main
 
             cd ~/agentemployee
-            echo "--- Building app image ---"
-            docker compose build app
+            echo "--- Building app image (no cache) ---"
+            docker compose build --no-cache app
 
             echo "--- Running migrations ---"
             docker compose run --rm app npx prisma migrate deploy
 
             echo "--- Restarting app ---"
-            docker compose up -d app
+            docker compose up -d --force-recreate app
 
             echo "--- Cleaning up old images ---"
             docker image prune -f
