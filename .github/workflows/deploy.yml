@@ -12,7 +12,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Deploy to Lightsail
         uses: appleboy/ssh-action@v1
@@ -20,7 +20,7 @@ jobs:
           host: ${{ secrets.LIGHTSAIL_HOST }}
           username: ubuntu
           key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
-          command_timeout: 8m
+          command_timeout: 20m
           script: |
             sudo -iu deploy bash <<'DEPLOY'
             set -euo pipefail
@@ -30,8 +30,8 @@ jobs:
             git pull origin main
 
             cd ~/agentemployee
-            echo "--- Building app image (no cache) ---"
-            docker compose build --no-cache app
+            echo "--- Building app image ---"
+            docker compose build app
 
             echo "--- Running migrations ---"
             docker compose run --rm app npx prisma migrate deploy
