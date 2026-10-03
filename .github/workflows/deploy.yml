@@ -1,0 +1,46 @@
+name: Deploy Backend
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Deploy to Lightsail
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.LIGHTSAIL_HOST }}
+          username: ubuntu
+          key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          command_timeout: 8m
+          script: |
+            sudo -iu deploy bash <<'DEPLOY'
+            set -euo pipefail
+
+            cd ~/agentemployee/backend
+            echo "--- Pulling latest code ---"
+            git pull origin main
+
+            cd ~/agentemployee
+            echo "--- Building app image ---"
+            docker compose build app
+
+            echo "--- Running migrations ---"
+            docker compose run --rm app npx prisma migrate deploy
+
+            echo "--- Restarting app ---"
+            docker compose up -d app
+
+            echo "--- Cleaning up old images ---"
+            docker image prune -f
+
+            echo "--- Deploy complete ---"
+            DEPLOY
