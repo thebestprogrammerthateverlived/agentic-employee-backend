@@ -86,14 +86,14 @@ export class InventoryConnectController {
 
     if (error) {
       this.logger.warn(`Google OAuth callback returned error=${error}`);
-      return reply.redirect(
+      return reply.status(302).redirect(
         `${frontend}/inventory?connected=google&status=error&reason=${encodeURIComponent(
           error,
         )}`,
       );
     }
     if (!code || !state) {
-      return reply.redirect(
+      return reply.status(302).redirect(
         `${frontend}/inventory?connected=google&status=error&reason=missing_code_or_state`,
       );
     }
@@ -107,7 +107,7 @@ export class InventoryConnectController {
           (err as Error).message
         }`,
       );
-      return reply.redirect(
+      return reply.status(302).redirect(
         `${frontend}/inventory?connected=google&status=error&reason=invalid_state`,
       );
     }
@@ -128,14 +128,14 @@ export class InventoryConnectController {
           (err as Error).message
         }`,
       );
-      return reply.redirect(
+      return reply.status(302).redirect(
         `${frontend}/inventory?connected=google&status=error&reason=${encodeURIComponent(
           (err as Error).message,
         )}`,
       );
     }
 
-    return reply.redirect(
+    return reply.status(302).redirect(
       `${frontend}/inventory?connected=google&status=ok`,
     );
   }
