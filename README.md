@@ -109,7 +109,7 @@ Already fixed in `package.json` (bumped to 7.1.4). Re-run `pnpm install`.
 
 ## Postgres in production
 
-Production Postgres is a self-managed Postgres 16 container on the same Lightsail instance, reached via Docker Compose's internal network. Migrations run with `docker compose run --rm app npx prisma migrate deploy` before restarting. Secrets live in `~/agentemployee/.env` (`chmod 600`).
+Production Postgres is a self-managed Postgres 16 container on the same Lightsail instance, reached via Docker Compose's internal network. The deployment workflow uses the commit's SHA-tagged image for both migrations and the application. Migrations run with `docker compose run --rm -T --interactive=false app npx prisma migrate deploy`, with stdin redirected from `/dev/null` so Compose cannot consume the remaining deployment script. See the [Docker Compose run reference](https://github.com/docker/compose/blob/main/docs/reference/compose_run.md). After restart, the workflow verifies the running image, dependency health and protected Google routes. Secrets live in `~/agentemployee/.env` (`chmod 600`).
 
 ## API endpoints (P0 + P1 + P2)
 

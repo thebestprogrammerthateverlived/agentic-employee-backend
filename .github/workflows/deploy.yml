@@ -54,14 +54,48 @@ jobs:
 
             cd ~/agentemployee
 
-            echo "--- Pulling latest image ---"
-            docker compose pull app
+            release_repository='${{ github.repository }}'
+            release_image="ghcr.io/${release_repository,,}:${{ github.sha }}"
+            release_override=$(mktemp)
+            trap 'rm -f "$release_override"' EXIT
+            printf 'services:\n  app:\n    image: %s\n' "$release_image" > "$release_override"
+
+            # Compose must not consume the remaining heredoc deployment script.
+            compose() {
+              docker compose -f docker-compose.yml -f "$release_override" "$@" < /dev/null
+            }
+
+            echo "--- Pulling release image ---"
+            compose pull app
 
             echo "--- Running migrations ---"
-            docker compose run --rm app npx prisma migrate deploy
+            compose run --rm -T --interactive=false app npx prisma migrate deploy
 
             echo "--- Restarting app ---"
-            docker compose up -d --force-recreate app
+            compose up -d --force-recreate app
+
+            expected_image=$(docker image inspect --format '{{.Id}}' "$release_image")
+            app_id=$(compose ps -q app)
+            actual_image=$(docker inspect --format '{{.Image}}' "$app_id")
+            test "$actual_image" = "$expected_image"
+
+            echo "--- Checking deployed API ---"
+            for attempt in $(seq 1 30); do
+              if curl --silent --fail --max-time 3 http://127.0.0.1:3000/health > /dev/null; then
+                break
+              fi
+              sleep 2
+            done
+            curl --silent --show-error --fail --max-time 5 http://127.0.0.1:3000/health > /dev/null
+            for route in inventory/connect/google-sheets/picker-session tenant/brand-doc/import; do
+              status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+                --max-time 5 --request POST --header 'Content-Type: application/json' \
+                --data '{}' "http://127.0.0.1:3000/$route")
+              if test "$status" != 401; then
+                echo "Protected route check failed: $route returned $status"
+                exit 1
+              fi
+            done
 
             echo "--- Cleaning up old images ---"
             docker image prune -f
