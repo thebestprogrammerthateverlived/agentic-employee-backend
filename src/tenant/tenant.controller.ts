@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { AllowUnverifiedEmail } from '../auth/decorators/allow-unverified-email.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { UsageMeteringService } from '../common/services/usage-metering.service';
@@ -35,6 +36,7 @@ export class TenantController {
   ) {}
 
   @Get('profile')
+  @AllowUnverifiedEmail()
   getProfile(@CurrentUser() user: AuthenticatedUser) {
     return this.tenant.getProfile(user.businessId);
   }

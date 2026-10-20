@@ -144,6 +144,10 @@ export interface EnvConfig {
   // access for whatsapp_business_management is granted on the Meta App Dashboard.
   MIGRATION_ENABLED: boolean;
 
+  // Optional local protection for weekly WhatsApp onboardings. 0 disables
+  // this platform-side cap; Meta continues to enforce its own account limits.
+  WHATSAPP_ONBOARDING_WEEKLY_LIMIT: number;
+
   // ---- Service billing. Prices are in NGN whole numbers.
   AI_ASSISTANT_PRICE_NGN: number;
   AI_ASSISTANT_COST_NGN: number;

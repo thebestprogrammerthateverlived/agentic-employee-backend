@@ -11,6 +11,7 @@ export interface AuthenticatedUser {
   userId: string;
   businessId: string;
   email: string;
+  ownerWhatsappVerified: boolean;
 }
 
 @Injectable()
@@ -64,13 +65,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         userId: user.id,
         businessId: business.id,
         email: user.email,
+        ownerWhatsappVerified: business.ownerWhatsappVerified,
       };
     }
 
     // 2. Dual-read fallback: try legacy Business lookup for un-migrated accounts
     const business = await this.prisma.business.findUnique({
       where: { id: payload.sub },
-      select: { id: true, ownerEmail: true, tokenVersion: true },
+      select: {
+        id: true,
+        ownerEmail: true,
+        tokenVersion: true,
+        ownerWhatsappVerified: true,
+      },
     });
 
     if (!business) {
@@ -86,6 +93,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       userId: payload.sub,
       businessId: business.id,
       email: business.ownerEmail,
+      ownerWhatsappVerified: business.ownerWhatsappVerified,
     };
   }
 }

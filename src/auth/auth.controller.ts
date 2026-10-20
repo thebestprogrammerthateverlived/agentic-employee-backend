@@ -15,6 +15,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { EnvConfig } from '../common/config/env.config';
 import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
+import { AllowUnverifiedEmail } from './decorators/allow-unverified-email.decorator';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -134,6 +135,7 @@ export class AuthController {
 
   @Post('me')
   @HttpCode(HttpStatus.OK)
+  @AllowUnverifiedEmail()
   @UseGuards(JwtAuthGuard)
   me(@CurrentUser() user: AuthenticatedUser): AuthenticatedUser {
     return user;

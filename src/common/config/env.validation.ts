@@ -160,6 +160,7 @@ class EnvironmentVariables {
   // flip to true after verifying the backfill matches Business.whatsapp* columns.
   @IsBoolean() PHONE_NUMBER_SCHEMA_ENABLED!: boolean;
   @IsBoolean() MIGRATION_ENABLED!: boolean;
+  @IsInt() @Min(0) WHATSAPP_ONBOARDING_WEEKLY_LIMIT!: number;
 
   // ---- Service billing. Prices are in NGN whole numbers. All optional with
   // sensible defaults so existing .env files don't break.
@@ -248,6 +249,11 @@ export function validateEnv(
       : 0,
     PHONE_NUMBER_SCHEMA_ENABLED: parseBoolean(config.PHONE_NUMBER_SCHEMA_ENABLED, false),
     MIGRATION_ENABLED: parseBoolean(config.MIGRATION_ENABLED, false),
+    WHATSAPP_ONBOARDING_WEEKLY_LIMIT:
+      config.WHATSAPP_ONBOARDING_WEEKLY_LIMIT !== undefined &&
+      config.WHATSAPP_ONBOARDING_WEEKLY_LIMIT !== ''
+        ? Number(config.WHATSAPP_ONBOARDING_WEEKLY_LIMIT)
+        : 0,
     // ---- Service billing defaults (NGN whole numbers).
     AI_ASSISTANT_PRICE_NGN: config.AI_ASSISTANT_PRICE_NGN
       ? Number(config.AI_ASSISTANT_PRICE_NGN) : 100,

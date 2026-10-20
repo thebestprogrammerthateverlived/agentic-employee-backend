@@ -113,6 +113,31 @@ Production Postgres is a self-managed Postgres 16 container on the same Lightsai
 
 ## API endpoints (P0 + P1 + P2)
 
+### Onboarding enforcement and recovery
+
+JWT-protected business APIs require the business owner's persisted email-verification flag.
+Unverified owners receive HTTP 403 with `EMAIL_VERIFICATION_REQUIRED`; their session remains
+valid. The verification endpoints, `GET /tenant/profile` and `POST /auth/me` remain accessible
+after authentication so verification and session restoration cannot deadlock.
+
+WhatsApp setup keeps saved authorizations resumable until required connection and activation
+state writes succeed, including failed finalizations created by older releases. A new signup
+code starts a new authorization; popup cancellation cannot overwrite an older saved token.
+
+Meta enforces its own onboarding quota. The optional `WHATSAPP_ONBOARDING_WEEKLY_LIMIT`
+setting is a separate local operational cap; its default `0` disables the additional cap.
+The old `platform:meta_verified` Redis flag is no longer used to infer approval or quota.
+Do not assume App Review alone raises Meta's quota: see
+[Meta's onboarding limits](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/overview/).
+
+Run focused onboarding regressions with:
+
+```powershell
+pnpm test -- --config test/jest-onboarding.config.cjs --runInBand
+```
+
+### Endpoint reference
+
 | Method  | Path                | Auth          | Purpose                                       |
 | ------- | ------------------- | ------------- | --------------------------------------------- |
 | `GET`   | `/health`           | –             | Liveness probe                                |

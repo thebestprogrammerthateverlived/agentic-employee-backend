@@ -138,7 +138,9 @@ export class EmbeddedSignupController {
     };
 
     let attempt = await this.prisma.onboardingAttempt.findFirst({
-      where: { businessId, completedAt: null },
+      // Popup progress belongs to a token-free session. A cancelled new popup
+      // must not close a saved authorization which the seller can still resume.
+      where: { businessId, completedAt: null, tokenEnc: null, esVersion: 'v4' },
       orderBy: { createdAt: 'desc' },
       select: { id: true, steps: true },
     });

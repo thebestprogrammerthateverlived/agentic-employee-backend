@@ -8,9 +8,11 @@ import {
   Optional,
   forwardRef,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { randomInt } from 'node:crypto';
 
 import { Prisma } from '../generated/prisma/client';
+import { EnvConfig } from '../common/config/env.config';
 import { EncryptionService } from '../common/services/encryption.service';
 import { OnboardingStateMachineService } from '../common/services/onboarding-state-machine.service';
 import { PrismaService } from '../common/services/prisma.service';
@@ -41,6 +43,9 @@ interface StepRecord {
   status: 'done' | 'failed';
   at: string;
   error?: string;
+  phoneNumber?: string | null;
+  displayName?: string | null;
+  qualityRating?: string | null;
 }
 
 type ExchangeSteps = Partial<Record<StepName, StepRecord>>;
@@ -55,9 +60,8 @@ export interface ExchangeResult {
 }
 
 const ONBOARDING_CAP_KEY = 'onboarding:cap:count';
-const ONBOARDING_CAP_DEFAULT = 10;
-const ONBOARDING_CAP_VERIFIED = 200;
 const ONBOARDING_CAP_WINDOW_S = 7 * 24 * 60 * 60; // 7 days
+const ONBOARDING_CAP_RECEIPT_PREFIX = 'onboarding:cap:counted:';
 const REGISTRATION_DEADLINE_DAYS = 14;
 const REGISTRATION_WARNING_DAYS = 10;
 
@@ -71,11 +75,12 @@ export class OnboardingService {
     private readonly meta: MetaGraphService,
     private readonly status: WhatsappStatusService,
     private readonly redis: RedisService,
-    private readonly credResolver: WhatsappCredentialResolver,
+    _credResolver: WhatsappCredentialResolver,
     private readonly stateMachine: OnboardingStateMachineService,
     @Optional()
     @Inject(forwardRef(() => CoexistenceService))
     private readonly coexistence?: CoexistenceService,
+    private readonly config?: ConfigService<EnvConfig, true>,
   ) {}
 
   /**
@@ -89,76 +94,70 @@ export class OnboardingService {
   ): Promise<ExchangeResult> {
     const requestedMode = (dto.mode ?? 'full_migration') as 'coexistence' | 'full_migration';
 
-    // --- Guard: onboarding cap ---
+    // Exchange always starts with the one-time code from this request. Reuse
+    // only a token-free v4 session row; an old token belongs to an earlier
+    // consent and must remain untouched until a new attempt has its own token.
+    const latestAttempt = await this.findLatestAttempt(businessId);
+    let attempt = latestAttempt && this.isPendingSessionAttempt(latestAttempt)
+      ? latestAttempt
+      : null;
+
     await this.enforceOnboardingCap();
 
-    // --- Guard: check existing connection ---
-    const existingCreds = await this.credResolver.getCredentialsForBusiness(businessId);
-
-    if (existingCreds) {
-      if (dto.phoneNumberId && existingCreds.phoneNumberId === dto.phoneNumberId) {
-        // Same number already connected and healthy → no-op success.
-        return {
-          success: true,
-          phoneNumber: null,
-          displayName: null,
-          qualityRating: null,
-          attemptId: '',
-          resumed: false,
-        };
-      }
-      // Different number or no phoneNumberId yet — allowed for Stage 4 (multi-number).
-      // For now we allow re-onboarding by clearing the old connection data.
+    // An exchange request always carries a new one-time OAuth code. Do not
+    // silently reuse a token from an older, failed attempt.
+    const { accessToken } = await this.meta.exchangeCodeForToken(dto.code);
+    const tokenEnc = this.encryption.encrypt(accessToken);
+    if (attempt) {
+      attempt = await this.prisma.onboardingAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          tokenEnc,
+          wabaId: dto.wabaId,
+          phoneNumberId: dto.phoneNumberId ?? null,
+          requestedMode,
+          verifiedMode: null,
+          completedAt: null,
+          esCompletedAt: new Date(),
+          exchangeSteps: this.markStep({}, 'token_exchange', 'done'),
+        },
+      });
+    } else {
+      attempt = await this.prisma.onboardingAttempt.create({
+        data: {
+          businessId,
+          esVersion: 'v4',
+          tokenEnc,
+          wabaId: dto.wabaId,
+          phoneNumberId: dto.phoneNumberId ?? null,
+          requestedMode,
+          esCompletedAt: new Date(),
+          exchangeSteps: this.markStep({}, 'token_exchange', 'done'),
+        },
+      });
     }
 
-    // --- Check for existing incomplete attempt to resume ---
-    let attempt = await this.prisma.onboardingAttempt.findFirst({
-      where: { businessId, completedAt: null },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    let resumed = false;
-
-    if (attempt && attempt.tokenEnc) {
-      // We have a token from a previous exchange — this is a resume.
-      resumed = true;
-    } else {
-      // Step 1: Exchange the code and persist the token IMMEDIATELY.
-      const { accessToken } = await this.meta.exchangeCodeForToken(dto.code);
-      const tokenEnc = this.encryption.encrypt(accessToken);
-
-      if (attempt) {
-        // Update existing attempt (from session logging) with exchange data.
-        attempt = await this.prisma.onboardingAttempt.update({
-          where: { id: attempt.id },
-          data: {
-            tokenEnc,
-            wabaId: dto.wabaId,
-            phoneNumberId: dto.phoneNumberId ?? null,
-            requestedMode,
-            esCompletedAt: new Date(),
-            exchangeSteps: this.markStep({}, 'token_exchange', 'done'),
-          },
-        });
-      } else {
-        // Create new attempt with token.
-        attempt = await this.prisma.onboardingAttempt.create({
-          data: {
-            businessId,
-            esVersion: 'v4',
-            tokenEnc,
-            wabaId: dto.wabaId,
-            phoneNumberId: dto.phoneNumberId ?? null,
-            requestedMode,
-            esCompletedAt: new Date(),
-            exchangeSteps: this.markStep({}, 'token_exchange', 'done'),
-          },
-        });
-      }
+    // The new token is durable now. Retire earlier incomplete authorizations
+    // so stale attempts cannot reappear as resumable or overdue registrations;
+    // their token and session metadata remain available for audit.
+    try {
+      await this.prisma.onboardingAttempt.updateMany({
+        where: {
+          businessId,
+          completedAt: null,
+          id: { not: attempt.id },
+        },
+        data: {
+          completedAt: new Date(),
+          lastError: 'Superseded by a newer Embedded Signup authorization.',
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`Could not retire older onboarding attempts: ${(err as Error).message}`);
     }
 
     // Now run remaining steps. Token is safe in the DB.
-    return this.runRemainingSteps(attempt, resumed);
+    return this.runRemainingSteps(attempt, false);
   }
 
   /**
@@ -166,12 +165,9 @@ export class OnboardingService {
    * dashboard "Finish setup" button.
    */
   async resume(businessId: string): Promise<ExchangeResult> {
-    const attempt = await this.prisma.onboardingAttempt.findFirst({
-      where: { businessId, completedAt: null },
-      orderBy: { createdAt: 'desc' },
-    });
+    const attempt = await this.findLatestAuthorization(businessId);
 
-    if (!attempt) {
+    if (!attempt || !this.canResumeAttempt(attempt)) {
       throw new NotFoundException('No incomplete onboarding found for this business.');
     }
 
@@ -188,18 +184,74 @@ export class OnboardingService {
    * Check if there's an incomplete attempt that can be resumed.
    */
   async getIncompleteAttempt(businessId: string) {
+    const attempt = await this.findLatestAuthorization(businessId);
+    if (!attempt || !this.canResumeAttempt(attempt)) return null;
+    return {
+      id: attempt.id,
+      createdAt: attempt.createdAt,
+      currentStep: attempt.currentStep,
+      exchangeSteps: attempt.exchangeSteps,
+      esCompletedAt: attempt.esCompletedAt,
+      lastError: attempt.lastError,
+    };
+  }
+
+  private async findLatestAttempt(businessId: string) {
     return this.prisma.onboardingAttempt.findFirst({
-      where: { businessId, completedAt: null, tokenEnc: { not: null } },
+      where: { businessId },
       orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        createdAt: true,
-        currentStep: true,
-        exchangeSteps: true,
-        esCompletedAt: true,
-        lastError: true,
-      },
     });
+  }
+
+  private async findLatestAuthorization(businessId: string) {
+    // A new popup/session log must not hide the previous saved authorization
+    // before its replacement token has actually been exchanged and saved.
+    return this.prisma.onboardingAttempt.findFirst({
+      where: { businessId, tokenEnc: { not: null }, wabaId: { not: null } },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  private canResumeAttempt(attempt: {
+    completedAt?: Date | null;
+    tokenEnc?: string | null;
+    wabaId?: string | null;
+    exchangeSteps?: Prisma.JsonValue;
+    steps?: Prisma.JsonValue;
+  }): boolean {
+    if (!attempt.tokenEnc || !attempt.wabaId) return false;
+    const sessionEvents = Array.isArray(attempt.steps) ? attempt.steps : [];
+    if (
+      sessionEvents.some(
+        (event) =>
+          event &&
+          typeof event === 'object' &&
+          'event' in event &&
+          (event.event === 'CANCEL' || event.event === 'ERROR'),
+      )
+    ) {
+      return false;
+    }
+    if (!attempt.completedAt) return true;
+    const steps = (attempt.exchangeSteps ?? {}) as ExchangeSteps;
+    return steps.persist?.status === 'failed';
+  }
+
+  private isPendingSessionAttempt(attempt: {
+    esVersion?: string | null;
+    completedAt?: Date | null;
+    tokenEnc?: string | null;
+    steps?: Prisma.JsonValue;
+  }): boolean {
+    if (attempt.esVersion !== 'v4' || attempt.completedAt || attempt.tokenEnc) return false;
+    const sessionEvents = Array.isArray(attempt.steps) ? attempt.steps : [];
+    return !sessionEvents.some(
+      (event) =>
+        event &&
+        typeof event === 'object' &&
+        'event' in event &&
+        (event.event === 'CANCEL' || event.event === 'ERROR'),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -219,6 +271,8 @@ export class OnboardingService {
       pinHash: string | null;
       platformType: string | null;
       isOnBizApp: boolean | null;
+      completedAt?: Date | null;
+      esCompletedAt?: Date | null;
     },
     resumed: boolean,
   ): Promise<ExchangeResult> {
@@ -337,19 +391,31 @@ export class OnboardingService {
     }
 
     // --- Step: fetch_info ---
-    let displayPhone: string | null = null;
-    let displayName: string | null = null;
-    let qualityRating: string | null = null;
-    if (!this.isDone(steps, 'fetch_info')) {
+    let displayPhone: string | null = steps.fetch_info?.phoneNumber ?? null;
+    let displayName: string | null = steps.fetch_info?.displayName ?? null;
+    let qualityRating: string | null = steps.fetch_info?.qualityRating ?? null;
+    // Older attempts stored only a done marker. Refresh their identity using
+    // this exact phone's token; a missing display name is a legitimate value.
+    if (!this.isDone(steps, 'fetch_info') || !Object.prototype.hasOwnProperty.call(steps.fetch_info, 'phoneNumber')) {
       try {
         const info = await this.meta.getPhoneNumberInfo(phoneNumberId, accessToken);
         displayPhone = info.display_phone_number ?? null;
         displayName = info.verified_name ?? null;
         qualityRating = info.quality_rating ?? null;
         await this.updateAttempt(attempt.id, {
-          exchangeSteps: this.markStep(steps, 'fetch_info', 'done'),
+          exchangeSteps: this.markStep(steps, 'fetch_info', 'done', undefined, {
+            phoneNumber: displayPhone,
+            displayName,
+            qualityRating,
+          }),
         });
-        steps.fetch_info = { status: 'done', at: new Date().toISOString() };
+        steps.fetch_info = {
+          status: 'done',
+          at: new Date().toISOString(),
+          phoneNumber: displayPhone,
+          displayName,
+          qualityRating,
+        };
       } catch (err) {
         await this.failStep(attempt.id, steps, 'fetch_info', err);
         throw err;
@@ -407,6 +473,7 @@ export class OnboardingService {
               displayPhone: displayPhone,
               displayName: displayName,
               metaPinHash: pinHash,
+              qualityRating,
               isPrimary: true,
               connectedAt: new Date(),
             },
@@ -414,6 +481,7 @@ export class OnboardingService {
               displayPhone: displayPhone,
               displayName: displayName,
               metaPinHash: pinHash,
+              qualityRating,
               connectedAt: new Date(),
             },
           });
@@ -421,55 +489,83 @@ export class OnboardingService {
 
         await this.status.invalidateCache(attempt.businessId);
         void this.redis.sadd(CATALOG_DIRTY_SET_KEY, attempt.businessId).catch(() => {});
-
-        await this.updateAttempt(attempt.id, {
-          exchangeSteps: this.markStep(steps, 'persist', 'done'),
-          completedAt: new Date(),
-        });
-
-        // Increment the onboarding cap counter.
-        await this.incrementOnboardingCount();
-
-        // 2.3: For coexistence onboardings, kick off the one-shot smb_app_data
-        // sync (contacts + history). Must happen within 24h of onboarding.
-        if (verifiedMode === 'coexistence' && this.coexistence) {
-          try {
-            await this.coexistence.initSync(attempt.businessId, phoneNumberId);
-          } catch (syncErr) {
-            this.logger.error(
-              `Coexistence sync init failed for business=${attempt.businessId}: ${(syncErr as Error).message}`,
-            );
-          }
-        }
-
-        // 7.3: Embedded Signup completion writes WA_CONNECTED.
-        await this.stateMachine.transition(attempt.businessId, 'WA_CONNECTED');
-
-        // 7.4: Auto-promote to LIVE if setup fee was already paid (out-of-order
-        // Flutterwave webhook arrived before ES completion).
-        const bizAfter = await this.prisma.business.findUniqueOrThrow({
-          where: { id: attempt.businessId },
-          select: { setupFeePaidAt: true, isLive: true },
-        });
-        if (bizAfter.setupFeePaidAt && !bizAfter.isLive) {
-          await this.stateMachine.transition(attempt.businessId, 'LIVE');
-          await this.prisma.business.update({
-            where: { id: attempt.businessId },
-            data: { isLive: true },
-          });
-          this.logger.log(
-            `Auto-promoted business=${attempt.businessId} to LIVE (setup fee was already paid)`,
-          );
-        }
-
-        this.logger.log(
-          `Onboarding complete attempt=${attempt.id} business=${attempt.businessId} mode=${verifiedMode} phone=${phoneNumberId}`,
-        );
       } catch (err) {
         await this.failStep(attempt.id, steps, 'persist', err);
         throw err;
       }
     }
+
+    // Finalization is deliberately retried even when the persist step already
+    // says done: older releases wrote that marker before state transitions.
+    let completionClaimed = false;
+    try {
+      const bizAfter = await this.prisma.business.findUniqueOrThrow({
+        where: { id: attempt.businessId },
+        select: { setupFeePaidAt: true, isLive: true, onboardingStatus: true },
+      });
+      if (!bizAfter.isLive && bizAfter.onboardingStatus !== 'LIVE') {
+        await this.stateMachine.transition(attempt.businessId, 'WA_CONNECTED');
+      }
+      if (bizAfter.setupFeePaidAt && !bizAfter.isLive) {
+        await this.stateMachine.transition(attempt.businessId, 'LIVE');
+        await this.prisma.business.update({
+          where: { id: attempt.businessId },
+          data: { isLive: true },
+        });
+        this.logger.log(
+          `Auto-promoted business=${attempt.businessId} to LIVE (setup fee was already paid)`,
+        );
+      }
+
+      const completion = await this.prisma.onboardingAttempt.updateMany({
+        where: {
+          id: attempt.id,
+          businessId: attempt.businessId,
+          completedAt: attempt.completedAt ?? null,
+        },
+        data: {
+          exchangeSteps: this.markStep(steps, 'persist', 'done'),
+          completedAt: new Date(),
+          lastError: null,
+        },
+      });
+      completionClaimed = completion.count === 1;
+    } catch (err) {
+      await this.failStep(attempt.id, steps, 'persist', err);
+      throw err;
+    }
+
+    // This counter is an optional local protection only. Meta's own limits
+    // remain authoritative; a Redis outage cannot undo a committed connection.
+    try {
+      if (completionClaimed) await this.incrementOnboardingCount(attempt.id);
+    } catch (err) {
+      this.logger.warn(`Could not record onboarding quota count: ${(err as Error).message}`);
+    }
+
+    // Coexistence history sync is best-effort and happens after connection state
+    // is durably finalized.
+    if (completionClaimed && verifiedMode === 'coexistence' && this.coexistence) {
+      try {
+        const existingSync = await this.prisma.coexistenceSync.findFirst({
+          where: {
+            businessId: attempt.businessId,
+            phoneNumberId,
+            ...(attempt.esCompletedAt ? { createdAt: { gte: attempt.esCompletedAt } } : {}),
+          },
+          select: { id: true },
+        });
+        if (!existingSync) await this.coexistence.initSync(attempt.businessId, phoneNumberId);
+      } catch (syncErr) {
+        this.logger.error(
+          `Coexistence sync init failed for business=${attempt.businessId}: ${(syncErr as Error).message}`,
+        );
+      }
+    }
+
+    this.logger.log(
+      `Onboarding complete attempt=${attempt.id} business=${attempt.businessId} mode=${verifiedMode} phone=${phoneNumberId}`,
+    );
 
     return {
       success: true,
@@ -537,13 +633,13 @@ export class OnboardingService {
   // ---------------------------------------------------------------------------
 
   private async enforceOnboardingCap(): Promise<void> {
+    const cap = this.config?.get('WHATSAPP_ONBOARDING_WEEKLY_LIMIT', { infer: true }) ?? 0;
+    if (cap === 0) return;
     const count = await this.getOnboardingCount();
-    const isVerified = await this.redis.get('platform:meta_verified');
-    const cap = isVerified === '1' ? ONBOARDING_CAP_VERIFIED : ONBOARDING_CAP_DEFAULT;
 
     if (count >= cap) {
       throw new ConflictException(
-        `We've reached the maximum number of new business connections this week (${cap}). ` +
+        `We've reached the weekly WhatsApp connection limit set by the platform operator (${cap}). ` +
           'This limit resets every 7 days. Please try again later, or contact support.',
       );
     }
@@ -554,13 +650,26 @@ export class OnboardingService {
     return raw ? parseInt(raw, 10) : 0;
   }
 
-  private async incrementOnboardingCount(): Promise<void> {
-    const exists = await this.redis.exists(ONBOARDING_CAP_KEY);
-    if (exists) {
-      await this.redis.incr(ONBOARDING_CAP_KEY);
-    } else {
-      await this.redis.set(ONBOARDING_CAP_KEY, '1', 'EX', ONBOARDING_CAP_WINDOW_S);
+  private async incrementOnboardingCount(attemptId: string): Promise<void> {
+    if ((this.config?.get('WHATSAPP_ONBOARDING_WEEKLY_LIMIT', { infer: true }) ?? 0) === 0) {
+      return;
     }
+    const receiptKey = `${ONBOARDING_CAP_RECEIPT_PREFIX}${attemptId}`;
+    await this.redis.eval(
+      `if redis.call('SET', KEYS[2], '1', 'EX', ARGV[1], 'NX') then
+         if redis.call('EXISTS', KEYS[1]) == 1 then
+           redis.call('INCR', KEYS[1])
+         else
+           redis.call('SET', KEYS[1], '1', 'EX', ARGV[1])
+         end
+         return 1
+       end
+       return 0`,
+      2,
+      ONBOARDING_CAP_KEY,
+      receiptKey,
+      String(ONBOARDING_CAP_WINDOW_S),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -576,6 +685,7 @@ export class OnboardingService {
     step: StepName,
     status: 'done' | 'failed',
     error?: string,
+    details?: Pick<StepRecord, 'phoneNumber' | 'displayName' | 'qualityRating'>,
   ): Prisma.InputJsonValue {
     return {
       ...steps,
@@ -583,6 +693,7 @@ export class OnboardingService {
         status,
         at: new Date().toISOString(),
         ...(error ? { error } : {}),
+        ...(details ?? {}),
       },
     } as unknown as Prisma.InputJsonValue;
   }
@@ -608,6 +719,7 @@ export class OnboardingService {
       await this.updateAttempt(attemptId, {
         exchangeSteps: this.markStep(steps, step, 'failed', errorMsg),
         lastError: `${step}: ${errorMsg}`,
+        ...(step === 'persist' ? { completedAt: null } : {}),
       });
     } catch {
       // Don't let a DB write failure mask the original error.
