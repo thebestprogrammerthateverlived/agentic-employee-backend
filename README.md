@@ -217,3 +217,24 @@ psql $DATABASE_URL -c "SELECT extname FROM pg_extension WHERE extname='pg_trgm';
 
 If all five pass, P0 and P1 are verified per the checklist in §14 of
 `docs/backendImpl(1).md`. P2 (WhatsApp Gateway) is next.
+
+## Branches and production releases
+
+Use `develop` for local testing and ongoing changes. Merge reviewed commits into
+`main` to release. The deployment workflow publishes the GHCR image and deploys
+to Lightsail only from `main`, including manually dispatched runs.
+
+The focused Google Picker and production-error privacy checks are:
+
+```bash
+pnpm test -- --config test/jest-google-picker.config.cjs --runInBand
+pnpm build
+```
+
+Production cookies remain Secure on the production domain. Localhost uses a
+host-only cookie; local `.env` files must never be copied over the server's env.
+Google connection requires the server's `GOOGLE_OAUTH_CLIENT_ID`,
+`GOOGLE_OAUTH_CLIENT_SECRET`, and HTTPS `GOOGLE_OAUTH_REDIRECT_URI`; browser Picker
+configuration belongs in the frontend build environment.
+
+A `develop` branch does not create a hosted staging service or database.

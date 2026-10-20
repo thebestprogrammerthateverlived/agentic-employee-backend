@@ -3,42 +3,52 @@ import {
   Body,
   Controller,
   Get,
+  Header,
+  HttpCode,
+  HttpStatus,
   Logger,
   Post,
   Query,
+  Req,
   Res,
   UnauthorizedException,
   UseGuards,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { FastifyReply } from 'fastify';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+} from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import type { EnvConfig } from '../common/config/env.config';
-import { EncryptionService } from '../common/services/encryption.service';
-import { PrismaService } from '../common/services/prisma.service';
-import { ConnectSheetDto } from './dto/connect-sheet.dto';
-import { GoogleOAuthService } from './google-oauth.service';
-import { GoogleSheetsInventorySource } from './google-sheets-inventory.source';
-import { InventorySourceRouter } from './inventory-source.router';
+import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import type { EnvConfig } from "../common/config/env.config";
+import { EncryptionService } from "../common/services/encryption.service";
+import { PrismaService } from "../common/services/prisma.service";
+import { RedisService } from "../common/services/redis.service";
+import { GoogleConnectionService } from "../google/google-connection.service";
+import { ConnectSheetDto } from "./dto/connect-sheet.dto";
+import { GoogleOAuthService } from "./google-oauth.service";
+import {
+  GoogleSheetsInventorySource,
+  googleSheetErrorMessage,
+} from "./google-sheets-inventory.source";
+import { InventorySourceRouter } from "./inventory-source.router";
 
 interface StatePayload {
   businessId: string;
   nonce: string;
   ts: number;
+  returnTo: "/inventory" | "/settings";
 }
+const STATE_MAX_AGE_MS = 10 * 60 * 1000;
+const STATE_COOKIE = "google_connect_nonce";
+const STATE_COOKIE_PATH = "/inventory/connect/google-sheets";
+const CONSUME_STATE_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`;
 
-const STATE_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
-
-/**
- * Google-Sheets connect endpoints. The OAuth callback is intentionally NOT
- * guarded — it's hit by Google, not the seller's browser session. We
- * authenticate the callback by HMAC-signing the `state` parameter on the way
- * out and verifying it on the way back. Everything else is JWT-guarded.
- */
-@Controller('inventory/connect/google-sheets')
+@Controller("inventory/connect/google-sheets")
 export class InventoryConnectController {
   private readonly logger = new Logger(InventoryConnectController.name);
 
@@ -49,168 +59,200 @@ export class InventoryConnectController {
     private readonly router: InventorySourceRouter,
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
+    private readonly google: GoogleConnectionService,
+    private readonly redis: RedisService,
   ) {}
 
-  // --------------------------------------------------------------------------
-  // 1. Start: dashboard hits this to get the Google authorize URL.
-  // --------------------------------------------------------------------------
-
-  @Get('start')
+  @Get("start")
   @UseGuards(JwtAuthGuard)
-  start(
-    @CurrentUser('businessId') businessId: string,
-  ): { authorizeUrl: string } {
-    const state = this.signState({
-      businessId,
-      nonce: randomBytes(16).toString('hex'),
-      ts: Date.now(),
-    });
-    return { authorizeUrl: this.oauth.getAuthorizeUrl(state) };
-  }
-
-  // --------------------------------------------------------------------------
-  // 2. Callback: Google redirects the seller's browser here with ?code&state.
-  //    No JWT guard — verified by HMAC on the state param.
-  // --------------------------------------------------------------------------
-
-  @Get('callback')
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Query('error') error: string | undefined,
-    @Res() reply: FastifyReply,
-  ): Promise<FastifyReply> {
-    const frontend =
-      this.config.get('FRONTEND_URL', { infer: true }) ??
-      'http://localhost:3001';
-
-    if (error) {
-      this.logger.warn(`Google OAuth callback returned error=${error}`);
-      return reply.status(302).redirect(
-        `${frontend}/inventory?connected=google&status=error&reason=${encodeURIComponent(
-          error,
-        )}`,
+  @Header("Cache-Control", "no-store")
+  async start(
+    @CurrentUser("businessId") businessId: string,
+    @Query("returnTo") returnTo: string = "/inventory",
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<{ authorizeUrl: string }> {
+    if (returnTo !== "/inventory" && returnTo !== "/settings") {
+      throw new BadRequestException(
+        "Unsupported Google connection return destination.",
       );
     }
-    if (!code || !state) {
-      return reply.status(302).redirect(
-        `${frontend}/inventory?connected=google&status=error&reason=missing_code_or_state`,
-      );
-    }
-
-    let payload: StatePayload;
-    try {
-      payload = this.verifyState(state);
-    } catch (err) {
-      this.logger.warn(
-        `Google OAuth callback state verification failed: ${
-          (err as Error).message
-        }`,
-      );
-      return reply.status(302).redirect(
-        `${frontend}/inventory?connected=google&status=error&reason=invalid_state`,
-      );
-    }
-
-    try {
-      const { refreshToken } = await this.oauth.exchangeCodeForTokens(code);
-      const refreshTokenEnc = this.encryption.encrypt(refreshToken);
-      await this.prisma.business.update({
-        where: { id: payload.businessId },
-        data: { googleRefreshTokenEnc: refreshTokenEnc },
-      });
-      this.logger.log(
-        `Google Sheets refresh token saved for business=${payload.businessId}`,
-      );
-    } catch (err) {
-      this.logger.warn(
-        `Google OAuth token exchange failed for business=${payload.businessId}: ${
-          (err as Error).message
-        }`,
-      );
-      return reply.status(302).redirect(
-        `${frontend}/inventory?connected=google&status=error&reason=${encodeURIComponent(
-          (err as Error).message,
-        )}`,
-      );
-    }
-
-    return reply.status(302).redirect(
-      `${frontend}/inventory?connected=google&status=ok`,
-    );
-  }
-
-  // --------------------------------------------------------------------------
-  // 3. Save sheet: persist the chosen sheetId (and an optional explicit column
-  //    map), then run a healthCheck so the seller sees errors immediately.
-  // --------------------------------------------------------------------------
-
-  @Post('sheet')
-  @UseGuards(JwtAuthGuard)
-  async saveSheet(
-    @CurrentUser('businessId') businessId: string,
-    @Body() dto: ConnectSheetDto,
-  ): Promise<{ ok: boolean; reason?: string }> {
     const business = await this.prisma.business.findUnique({
       where: { id: businessId },
       select: { googleRefreshTokenEnc: true },
     });
-    if (!business?.googleRefreshTokenEnc) {
+    if (!business) throw new BadRequestException("Business not found.");
+    if (business.googleRefreshTokenEnc) {
       throw new BadRequestException(
-        'Google account is not connected. Connect Google first.',
+        "Disconnect Google before reconnecting to change its permissions.",
       );
     }
+    const payload: StatePayload = {
+      businessId,
+      nonce: randomBytes(16).toString("hex"),
+      ts: Date.now(),
+      returnTo,
+    };
+    const authorizeUrl = this.oauth.getAuthorizeUrl(this.signState(payload));
+    await this.redis.set(
+      `auth:google:state:${payload.nonce}`,
+      "1",
+      "EX",
+      STATE_MAX_AGE_MS / 1000,
+      "NX",
+    );
+    reply.setCookie(STATE_COOKIE, payload.nonce, {
+      httpOnly: true,
+      secure: this.config.get("COOKIE_SECURE", { infer: true }),
+      sameSite: "lax",
+      path: STATE_COOKIE_PATH,
+      maxAge: STATE_MAX_AGE_MS / 1000,
+    });
+    return { authorizeUrl };
+  }
 
+  @Get("callback")
+  async callback(
+    @Query("code") code: string | undefined,
+    @Query("state") state: string | undefined,
+    @Query("error") error: string | undefined,
+    @Res() reply: FastifyReply,
+    @Req() request: FastifyRequest,
+  ): Promise<FastifyReply> {
+    const frontend = (
+      this.config.get("FRONTEND_URL", { infer: true }) ??
+      "http://localhost:3001"
+    ).replace(/\/$/, "");
+    const redirect = (
+      path: StatePayload["returnTo"],
+      status: "ok" | "error",
+      reason?: string,
+    ) =>
+      reply
+        .status(302)
+        .redirect(
+          `${frontend}${path}?connected=google&status=${status}${reason ? `&reason=${encodeURIComponent(reason)}` : ""}`,
+        );
+    if (typeof state !== "string" || !state || state.length > 2048) {
+      return redirect("/inventory", "error", "missing_code_or_state");
+    }
+    let payload: StatePayload;
+    try {
+      payload = this.verifyState(state);
+      const cookie = request.cookies?.[STATE_COOKIE];
+      if (
+        typeof cookie !== "string" ||
+        cookie.length !== payload.nonce.length ||
+        !timingSafeEqual(Buffer.from(cookie), Buffer.from(payload.nonce))
+      ) {
+        throw new UnauthorizedException(
+          "Google connection belongs to another browser",
+        );
+      }
+      const consumed = await this.redis.eval(
+        CONSUME_STATE_SCRIPT,
+        1,
+        `auth:google:state:${payload.nonce}`,
+        "1",
+      );
+      if (Number(consumed) !== 1)
+        throw new UnauthorizedException("State already used or expired");
+    } catch {
+      return redirect("/inventory", "error", "invalid_state");
+    }
+    reply.clearCookie(STATE_COOKIE, {
+      httpOnly: true,
+      secure: this.config.get("COOKIE_SECURE", { infer: true }),
+      sameSite: "lax",
+      path: STATE_COOKIE_PATH,
+    });
+    if (error)
+      return redirect(
+        payload.returnTo,
+        "error",
+        error === "access_denied"
+          ? "access_denied"
+          : "google_authorization_failed",
+      );
+    if (typeof code !== "string" || !code || code.length > 4096)
+      return redirect(payload.returnTo, "error", "missing_code_or_state");
+    try {
+      const { refreshToken } = await this.oauth.exchangeCodeForTokens(code);
+      const saved = await this.prisma.business.updateMany({
+        where: { id: payload.businessId, googleRefreshTokenEnc: null },
+        data: { googleRefreshTokenEnc: this.encryption.encrypt(refreshToken) },
+      });
+      if (saved.count !== 1)
+        throw new UnauthorizedException("Google is already connected");
+      await this.google.invalidateCaches(payload.businessId);
+    } catch {
+      this.logger.warn(
+        `Google connection failed for business=${payload.businessId}`,
+      );
+      return redirect(payload.returnTo, "error", "google_connection_failed");
+    }
+    return redirect(payload.returnTo, "ok");
+  }
+
+  @Post("picker-session")
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Header("Cache-Control", "no-store")
+  pickerSession(@CurrentUser("businessId") businessId: string) {
+    return this.google.getPickerSession(businessId);
+  }
+
+  @Post("sheet")
+  @UseGuards(JwtAuthGuard)
+  async saveSheet(
+    @CurrentUser("businessId") businessId: string,
+    @Body() dto: ConnectSheetDto,
+  ): Promise<{ ok: boolean; reason?: string }> {
+    await this.google.getPickerSession(businessId);
+    let columnMap: Record<string, string>;
+    try {
+      columnMap = await this.sheets.validateSheetSelection(
+        businessId,
+        dto.sheetId,
+        dto.columnMap,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Google spreadsheet selection failed for business=${businessId}`,
+      );
+      return {
+        ok: false,
+        reason: googleSheetErrorMessage(
+          error,
+          this.config.get("NODE_ENV", { infer: true }) === "production",
+        ),
+      };
+    }
     await this.prisma.business.update({
       where: { id: businessId },
       data: {
         googleSheetId: dto.sheetId,
-        // Only overwrite column map if the caller passed one; otherwise leave
-        // it null so the adapter auto-detects on first read.
-        ...(dto.columnMap ? { googleSheetColumnMap: dto.columnMap } : {}),
+        googleSheetColumnMap: columnMap,
+        googleSheetLastOkAt: new Date(),
       },
     });
-
-    return this.sheets.healthCheck(businessId);
+    await this.google.invalidateCaches(businessId);
+    return { ok: true };
   }
 
-  // --------------------------------------------------------------------------
-  // 4. Disconnect: wipe Google fields + revert to MANAGED.
-  // --------------------------------------------------------------------------
-
-  @Post('disconnect')
+  @Post("disconnect")
   @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
   async disconnect(
-    @CurrentUser('businessId') businessId: string,
+    @CurrentUser("businessId") businessId: string,
   ): Promise<{ disconnected: true }> {
-    await this.prisma.business.update({
-      where: { id: businessId },
-      data: {
-        googleRefreshTokenEnc: null,
-        googleSheetId: null,
-        googleSheetColumnMap: undefined,
-        googleSheetLastOkAt: null,
-        inventoryMode: 'MANAGED',
-      },
-    });
+    const result = await this.google.disconnect(businessId);
     await this.router.invalidateModeCache(businessId);
-    this.logger.log(`Google Sheets disconnected for business=${businessId}`);
-    return { disconnected: true };
+    return result;
   }
 
-  // --------------------------------------------------------------------------
-  // 5. Status: dashboard polls this to render the panel.
-  // --------------------------------------------------------------------------
-
-  @Get('status')
+  @Get("status")
   @UseGuards(JwtAuthGuard)
-  async status(@CurrentUser('businessId') businessId: string): Promise<{
-    connected: boolean;
-    sheetId: string | null;
-    columnMap: Record<string, string> | null;
-    lastOkAt: string | null;
-    mode: 'MANAGED' | 'EXTERNAL_GOOGLE_SHEETS';
-  }> {
+  async status(@CurrentUser("businessId") businessId: string) {
     const business = await this.prisma.business.findUnique({
       where: { id: businessId },
       select: {
@@ -221,65 +263,63 @@ export class InventoryConnectController {
         inventoryMode: true,
       },
     });
+    const connected = !!business?.googleRefreshTokenEnc;
     return {
-      connected: !!business?.googleRefreshTokenEnc,
+      connected,
+      needsReconnect: connected
+        ? await this.google.needsReconnect(businessId)
+        : false,
       sheetId: business?.googleSheetId ?? null,
       columnMap:
         (business?.googleSheetColumnMap as Record<string, string> | null) ??
         null,
       lastOkAt: business?.googleSheetLastOkAt?.toISOString() ?? null,
-      mode: (business?.inventoryMode as 'MANAGED' | 'EXTERNAL_GOOGLE_SHEETS') ??
-        'MANAGED',
+      mode:
+        (business?.inventoryMode as "MANAGED" | "EXTERNAL_GOOGLE_SHEETS") ??
+        "MANAGED",
     };
   }
 
-  // --------------------------------------------------------------------------
-  // HMAC state helpers.
-  // --------------------------------------------------------------------------
-
   private signState(payload: StatePayload): string {
-    const json = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = createHmac('sha256', this.stateSecret())
-      .update(json)
-      .digest('base64url');
-    return `${json}.${sig}`;
+    const json = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    return `${json}.${createHmac("sha256", this.stateSecret()).update(json).digest("base64url")}`;
   }
 
   private verifyState(state: string): StatePayload {
-    const dot = state.lastIndexOf('.');
-    if (dot < 0) throw new UnauthorizedException('Malformed state');
+    const dot = state.lastIndexOf(".");
+    if (dot < 0) throw new UnauthorizedException("Malformed state");
     const json = state.slice(0, dot);
-    const sig = state.slice(dot + 1);
-
-    const expected = createHmac('sha256', this.stateSecret())
-      .update(json)
-      .digest('base64url');
-
-    const sigBuf = Buffer.from(sig);
-    const expectedBuf = Buffer.from(expected);
-    if (
-      sigBuf.length !== expectedBuf.length ||
-      !timingSafeEqual(sigBuf, expectedBuf)
-    ) {
-      throw new UnauthorizedException('Invalid state signature');
-    }
-
+    const sig = Buffer.from(state.slice(dot + 1));
+    const expected = Buffer.from(
+      createHmac("sha256", this.stateSecret()).update(json).digest("base64url"),
+    );
+    if (sig.length !== expected.length || !timingSafeEqual(sig, expected))
+      throw new UnauthorizedException("Invalid state");
     let payload: StatePayload;
     try {
-      payload = JSON.parse(Buffer.from(json, 'base64url').toString('utf8')) as StatePayload;
+      payload = JSON.parse(
+        Buffer.from(json, "base64url").toString("utf8"),
+      ) as StatePayload;
     } catch {
-      throw new UnauthorizedException('Malformed state payload');
+      throw new UnauthorizedException("Malformed state");
     }
-    if (!payload.businessId || typeof payload.ts !== 'number') {
-      throw new UnauthorizedException('Incomplete state payload');
-    }
-    if (Date.now() - payload.ts > STATE_MAX_AGE_MS) {
-      throw new UnauthorizedException('State expired');
+    if (
+      !payload ||
+      typeof payload.businessId !== "string" ||
+      !payload.businessId ||
+      typeof payload.nonce !== "string" ||
+      !/^[a-f0-9]{32}$/.test(payload.nonce) ||
+      !Number.isSafeInteger(payload.ts) ||
+      payload.ts > Date.now() ||
+      Date.now() - payload.ts > STATE_MAX_AGE_MS ||
+      (payload.returnTo !== "/inventory" && payload.returnTo !== "/settings")
+    ) {
+      throw new UnauthorizedException("Invalid or expired state");
     }
     return payload;
   }
 
   private stateSecret(): string {
-    return this.config.get('JWT_SECRET', { infer: true });
+    return this.config.get("JWT_SECRET", { infer: true });
   }
 }

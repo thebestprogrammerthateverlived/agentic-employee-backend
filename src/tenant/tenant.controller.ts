@@ -16,6 +16,8 @@ import { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { UsageMeteringService } from '../common/services/usage-metering.service';
 import { AddPhoneNumberDto } from './dto/add-phone-number.dto';
 import { BrandExtractionService } from './brand-extraction.service';
+import { BrandDocService } from './brand-doc.service';
+import { ImportBrandDocDto } from './dto/import-brand-doc.dto';
 import { ExtractTextDto } from './dto/extract-text.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { PhoneNumberService } from './phone-number.service';
@@ -29,6 +31,7 @@ export class TenantController {
     private readonly brandExtraction: BrandExtractionService,
     private readonly usageMetering: UsageMeteringService,
     private readonly phoneNumbers: PhoneNumberService,
+    private readonly brandDocs: BrandDocService,
   ) {}
 
   @Get('profile')
@@ -76,6 +79,15 @@ export class TenantController {
   @HttpCode(HttpStatus.OK)
   extractFromText(@Body() dto: ExtractTextDto) {
     return this.brandExtraction.extractFromText(dto.text);
+  }
+
+  @Post('brand-doc/import')
+  @HttpCode(HttpStatus.OK)
+  importBrandDoc(
+    @CurrentUser('businessId') businessId: string,
+    @Body() dto: ImportBrandDocDto,
+  ) {
+    return this.brandDocs.extractFromDriveDoc(businessId, dto.fileId);
   }
 
   @Get('phone-numbers')

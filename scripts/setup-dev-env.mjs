@@ -38,6 +38,9 @@ const defaults = {
   JWT_REFRESH_TTL: '7d',
   ENCRYPTION_KEY: b64(32), // exactly 32 bytes after base64 decode
   META_API_VERSION: 'v25.0',
+  COOKIE_SAMESITE: 'lax',
+  COOKIE_SECURE: 'false',
+  COOKIE_DOMAIN: '',
   PLATFORM_REVENUE_SHARE_PERCENT: '5',
 };
 

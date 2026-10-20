@@ -7,10 +7,9 @@ import { ConfigService } from '@nestjs/config';
 
 import type { EnvConfig } from '../common/config/env.config';
 import { EmailService } from '../common/services/email.service';
-import { EncryptionService } from '../common/services/encryption.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
-import { GoogleOAuthService } from './google-oauth.service';
+import { GoogleConnectionService } from '../google/google-connection.service';
 import type {
   InventorySource,
   NormalisedQuery,
@@ -44,7 +43,6 @@ const REQUIRED_COLUMNS: CanonicalColumn[] = ['name', 'price'];
 const SHEET_RANGE = 'A1:Z10000';
 const ROWS_CACHE_TTL_SECONDS = 60;
 const MODE_CACHE_TTL_SECONDS = 60; // (used by InventorySourceRouter, kept here as a sibling const for reference)
-const ACCESS_TOKEN_GRACE_SECONDS = 60;
 const OPERATOR_NOTIFY_TTL_SECONDS = 3600;
 
 interface SheetRow {
@@ -61,6 +59,15 @@ interface CachedRows {
 interface SheetsValuesResponse {
   values?: string[][];
   error?: { message?: string };
+}
+
+/** Only errors authored for a seller are allowed through production result bodies. */
+export class GoogleSheetValidationException extends ServiceUnavailableException {}
+
+export function googleSheetErrorMessage(error: unknown, isProduction: boolean): string {
+  if ((!isProduction || error instanceof GoogleSheetValidationException) && error instanceof Error)
+    return error.message;
+  return 'Could not read this spreadsheet. Select it again or try again later.';
 }
 
 /**
@@ -89,8 +96,7 @@ export class GoogleSheetsInventorySource implements InventorySource {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
-    private readonly encryption: EncryptionService,
-    private readonly oauth: GoogleOAuthService,
+    private readonly google: GoogleConnectionService,
     private readonly email: EmailService,
     private readonly config: ConfigService<EnvConfig, true>,
   ) {}
@@ -197,8 +203,24 @@ export class GoogleSheetsInventorySource implements InventorySource {
         `Google Sheets healthCheck FAILED for business=${businessId}: ${reason}`,
       );
       await this.maybeEscalate(businessId, reason);
-      return { ok: false, reason };
+      return {
+        ok: false,
+        reason: googleSheetErrorMessage(err, this.config.get('NODE_ENV', { infer: true }) === 'production'),
+      };
     }
+  }
+
+  /** Read a candidate without overwriting the working selection, map or row cache. */
+  async validateSheetSelection(
+    businessId: string,
+    sheetId: string,
+    columnMap?: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const candidate = await this.loadAndCacheRows(businessId, {
+      force: true,
+      selection: { sheetId, columnMap },
+    });
+    return candidate.columnMap;
   }
 
   // --------------------------------------------------------------------------
@@ -207,7 +229,10 @@ export class GoogleSheetsInventorySource implements InventorySource {
 
   private async loadAndCacheRows(
     businessId: string,
-    opts: { force?: boolean } = {},
+    opts: {
+      force?: boolean;
+      selection?: { sheetId: string; columnMap?: Record<string, string> };
+    } = {},
   ): Promise<CachedRows> {
     const cacheKey = `inventory:gsheets:${businessId}`;
     if (!opts.force) {
@@ -238,27 +263,26 @@ export class GoogleSheetsInventorySource implements InventorySource {
         'Google Sheets is not connected for this business.',
       );
     }
-    if (!business.googleSheetId) {
+    const sheetId = opts.selection?.sheetId ?? business.googleSheetId;
+    if (!sheetId) {
       throw new ServiceUnavailableException(
         'No Google Sheet is selected for this business.',
       );
     }
 
-    const accessToken = await this.getAccessToken(
-      businessId,
-      business.googleRefreshTokenEnc,
-    );
+    const { accessToken } = await this.google.getAccessSession(businessId);
 
     const sheetUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      business.googleSheetId,
+      sheetId,
     )}/values/${encodeURIComponent(SHEET_RANGE)}?majorDimension=ROWS`;
 
     this.logger.debug(
-      `Fetching Google Sheet ${business.googleSheetId} for business=${businessId}`,
+      `Fetching Google Sheet ${sheetId} for business=${businessId}`,
     );
 
     const res = await fetch(sheetUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
     });
     const data = (await res.json().catch(() => ({}))) as SheetsValuesResponse;
     if (!res.ok) {
@@ -269,7 +293,7 @@ export class GoogleSheetsInventorySource implements InventorySource {
 
     const values = data.values ?? [];
     if (values.length === 0) {
-      throw new ServiceUnavailableException(
+      throw new GoogleSheetValidationException(
         'Sheet appears empty — add a header row plus at least one product row.',
       );
     }
@@ -278,8 +302,9 @@ export class GoogleSheetsInventorySource implements InventorySource {
     const persisted = business.googleSheetColumnMap as
       | Record<string, string>
       | null;
-    const columnMap =
-      persisted ?? (await this.persistAutoDetectedMap(businessId, headerRow));
+    const columnMap = opts.selection
+      ? opts.selection.columnMap ?? this.autoDetectColumnMap(headerRow)
+      : persisted ?? (await this.persistAutoDetectedMap(businessId, headerRow));
 
     const cols = this.resolveColumnIndices(headerRow, columnMap);
     this.assertRequiredColumns(cols);
@@ -298,6 +323,7 @@ export class GoogleSheetsInventorySource implements InventorySource {
     }));
 
     const payload: CachedRows = { rows, columnMap };
+    if (opts.selection) return payload;
     await this.redis.set(
       cacheKey,
       JSON.stringify(payload),
@@ -432,50 +458,12 @@ export class GoogleSheetsInventorySource implements InventorySource {
   private assertRequiredColumns(cols: Record<CanonicalColumn, number>): void {
     const missing = REQUIRED_COLUMNS.filter((c) => cols[c] < 0);
     if (missing.length > 0) {
-      throw new ServiceUnavailableException(
+      throw new GoogleSheetValidationException(
         `Google Sheet is missing required column(s): ${missing.join(
           ', ',
         )}. Add a header row with at minimum 'name' and 'price'.`,
       );
     }
-  }
-
-  // --------------------------------------------------------------------------
-  // Access-token caching + refresh
-  // --------------------------------------------------------------------------
-
-  private async getAccessToken(
-    businessId: string,
-    refreshTokenEnc: string,
-  ): Promise<string> {
-    const key = `auth:gsheets:accessToken:${businessId}`;
-    const cached = await this.redis.get(key);
-    if (cached) return cached;
-
-    let refreshToken: string;
-    try {
-      refreshToken = this.encryption.decrypt(refreshTokenEnc);
-    } catch (err) {
-      this.logger.error(
-        `Failed to decrypt Google refresh token for business=${businessId}: ${
-          (err as Error).message
-        }`,
-      );
-      throw new ServiceUnavailableException(
-        'Stored Google credentials are unreadable — please reconnect Google Sheets.',
-      );
-    }
-
-    const { accessToken, expiresAt } =
-      await this.oauth.refreshAccessToken(refreshToken);
-
-    const ttlSeconds = Math.max(
-      30,
-      Math.floor((expiresAt.getTime() - Date.now()) / 1000) -
-        ACCESS_TOKEN_GRACE_SECONDS,
-    );
-    await this.redis.set(key, accessToken, 'EX', ttlSeconds);
-    return accessToken;
   }
 
   // --------------------------------------------------------------------------

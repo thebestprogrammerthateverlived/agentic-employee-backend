@@ -5,12 +5,16 @@ import {
   HttpException,
   HttpStatus,
   Logger,
-} from '@nestjs/common';
-import { FastifyReply, FastifyRequest } from 'fastify';
+} from "@nestjs/common";
+import { FastifyReply, FastifyRequest } from "fastify";
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(GlobalExceptionFilter.name);
+
+  constructor(
+    private readonly isProduction = process.env.NODE_ENV === "production",
+  ) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
@@ -23,9 +27,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         : HttpStatus.INTERNAL_SERVER_ERROR;
 
     const body =
-      exception instanceof HttpException
-        ? exception.getResponse()
-        : { statusCode: status, message: 'Internal server error' };
+      this.isProduction && status >= 500
+        ? { statusCode: status, message: "Internal server error" }
+        : exception instanceof HttpException
+          ? exception.getResponse()
+          : { statusCode: status, message: "Internal server error" };
 
     if (status >= 500) {
       this.logger.error(
@@ -34,10 +40,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       );
     }
 
-    void response.status(status).send(
-      typeof body === 'string'
-        ? { statusCode: status, message: body }
-        : body,
-    );
+    void response
+      .status(status)
+      .send(
+        typeof body === "string" ? { statusCode: status, message: body } : body,
+      );
   }
 }

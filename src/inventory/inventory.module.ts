@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 
-import { GoogleOAuthService } from './google-oauth.service';
+import { GoogleConnectionModule } from '../google/google-connection.module';
 import { GoogleSheetsInventorySource } from './google-sheets-inventory.source';
 import { InventoryConnectController } from './inventory-connect.controller';
 import { InventoryController } from './inventory.controller';
@@ -10,12 +10,12 @@ import { ManagedInventorySource } from './managed-inventory.source';
 import { INVENTORY_SOURCE } from './interfaces/inventory-source.interface';
 
 @Module({
+  imports: [GoogleConnectionModule],
   controllers: [InventoryController, InventoryConnectController],
   providers: [
     InventoryService,
     ManagedInventorySource,
     GoogleSheetsInventorySource,
-    GoogleOAuthService,
     InventorySourceRouter,
     {
       // Every consumer that injects INVENTORY_SOURCE now gets the per-business

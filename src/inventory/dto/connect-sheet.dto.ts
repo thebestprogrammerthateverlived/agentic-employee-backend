@@ -3,6 +3,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Matches,
   MinLength,
 } from 'class-validator';
 
@@ -10,6 +11,7 @@ export class ConnectSheetDto {
   @IsString()
   @MinLength(10)
   @MaxLength(255)
+  @Matches(/^[a-zA-Z0-9_-]+$/)
   sheetId!: string;
 
   // Optional explicit column map: canonical-name → sheet column letter
