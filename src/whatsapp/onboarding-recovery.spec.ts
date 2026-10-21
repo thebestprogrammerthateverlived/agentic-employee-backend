@@ -38,7 +38,8 @@ function makeService(
 ) {
   let attemptRecord = options.attempt ? structuredClone(options.attempt) : null;
   let transitionFailed = false;
-  const prisma = {
+  const prisma: any = {
+    $transaction: jest.fn(async (run: (tx: any) => Promise<unknown>) => run(prisma)),
     onboardingAttempt: {
       findFirst: jest.fn().mockImplementation(async () => attemptRecord),
       create: jest.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
@@ -59,7 +60,9 @@ function makeService(
       }),
     },
     business: {
+      findFirst: jest.fn().mockResolvedValue(null),
       findUnique: jest.fn().mockResolvedValue({
+        id: "business-1",
         whatsappDisplayPhone: "+1 555 0100",
         whatsappDisplayName: "Mercy Shop",
       }),
@@ -69,10 +72,14 @@ function makeService(
       }),
       update: jest.fn().mockResolvedValue(undefined),
     },
-    whatsappAccount: { upsert: jest.fn().mockResolvedValue({ id: "wa-1" }) },
+    whatsappAccount: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "wa-1" }),
+    },
     phoneNumber: {
       upsert: jest.fn().mockResolvedValue(undefined),
-      findUnique: jest.fn().mockResolvedValue({ qualityRating: "GREEN" }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     coexistenceSync: {
       findFirst: jest.fn(async () => (options.existingSync ? { id: "sync-existing" } : null)),
@@ -91,12 +98,22 @@ function makeService(
     registerPhoneNumber: jest.fn().mockResolvedValue(undefined),
     getPhoneNumbersForWaba: jest.fn().mockResolvedValue([{ id: "phone-1" }]),
   };
+  const leases = new Map<string, string>();
   const redis = {
     get: jest.fn().mockResolvedValue(options.count ?? null),
     exists: jest.fn().mockResolvedValue(0),
     incr: jest.fn().mockResolvedValue(1),
-    set: jest.fn().mockResolvedValue("OK"),
-    eval: jest.fn().mockImplementation(async () => {
+    set: jest.fn(async (key: string, claim: string) => {
+      if (leases.has(key)) return null;
+      leases.set(key, claim);
+      return "OK";
+    }),
+    eval: jest.fn(async (_script: string, keys: number, key: string, claim: string) => {
+      if (keys === 1) {
+        if (leases.get(key) !== claim) return 0;
+        leases.delete(key);
+        return 1;
+      }
       if (options.failCounter) throw new Error("redis unavailable");
       return 1;
     }),
@@ -283,7 +300,7 @@ describe("WhatsApp onboarding recovery", () => {
       qualityRating: "GREEN",
     });
     expect(stateMachine.transition).toHaveBeenCalledTimes(2);
-    expect(redis.eval).toHaveBeenCalledTimes(1);
+    expect(redis.eval.mock.calls.filter(call => call[1] === 2)).toHaveLength(1);
     expect(getAttempt()?.completedAt).toBeInstanceOf(Date);
   });
 
@@ -295,7 +312,7 @@ describe("WhatsApp onboarding recovery", () => {
     });
 
     await expect(service.resume("business-1")).resolves.toMatchObject({ success: true });
-    expect(redis.eval).toHaveBeenCalledTimes(1);
+    expect(redis.eval.mock.calls.filter(call => call[1] === 2)).toHaveLength(1);
   });
 
   it("does not enforce an implicit ten-connection cap when the local cap is unset", async () => {
@@ -441,11 +458,12 @@ describe("WhatsApp onboarding recovery", () => {
       cap: 2,
       attempt: { ...baseAttempt, completedAt: null },
     });
-    const results = await Promise.all([service.resume("business-1"), service.resume("business-1")]);
-    expect(results.every((result) => result.success)).toBe(true);
+    const results = await Promise.allSettled([service.resume("business-1"), service.resume("business-1")]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
     expect(getAttempt()?.completedAt).toBeInstanceOf(Date);
     expect(coexistence.initSync).toHaveBeenCalledTimes(1);
-    expect(redis.eval).toHaveBeenCalledTimes(1);
+    expect(redis.eval.mock.calls.filter(call => call[1] === 2)).toHaveLength(1);
   });
 
   it("does not resurrect an older failed attempt after a newer authorization completed successfully", async () => {

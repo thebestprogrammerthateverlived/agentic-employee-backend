@@ -61,6 +61,7 @@ export class WhatsappCredentialResolver {
         select: {
           id: true,
           whatsappAccountId: true,
+          isPrimary: true,
           language: true,
           greeting: true,
           tone: true,
@@ -71,6 +72,8 @@ export class WhatsappCredentialResolver {
         },
       });
       if (pn) {
+        // Historical numbers remain manageable but cannot receive or send AI messages.
+        if (!pn.isPrimary) return null;
         return {
           businessId: pn.whatsappAccount.businessId,
           phoneNumberId,
@@ -148,12 +151,15 @@ export class WhatsappCredentialResolver {
         select: {
           id: true,
           whatsappAccountId: true,
+          isPrimary: true,
           whatsappAccount: {
             select: { id: true, wabaId: true, tokenEnc: true, connectionMode: true },
           },
         },
       });
       if (pn) {
+        // Historical numbers remain manageable but cannot receive or send AI messages.
+        if (!pn.isPrimary) return null;
         return {
           phoneNumberId,
           token: this.encryption.decrypt(pn.whatsappAccount.tokenEnc),

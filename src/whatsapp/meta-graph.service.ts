@@ -340,14 +340,60 @@ export class MetaGraphService {
   async getPhoneNumbersForWaba(
     wabaId: string,
     accessToken: string,
-  ): Promise<Array<{ id: string; display_phone_number?: string }>> {
+  ): Promise<Array<MetaPhoneNumberInfo & { id: string }>> {
     const url = `${this.baseUrl()}/${encodeURIComponent(
       wabaId,
-    )}/phone_numbers?fields=id,display_phone_number`;
-    const result = await this.request<{
-      data: Array<{ id: string; display_phone_number?: string }>;
-    }>(url, accessToken, { method: 'GET' });
-    return result.data ?? [];
+    )}/phone_numbers?fields=id,display_phone_number,code_verification_status,status,platform_type,is_on_biz_app`;
+    return this.listAll<MetaPhoneNumberInfo & { id: string }>(url, accessToken);
+  }
+
+  // Official phone onboarding endpoints (verified 2026-10-21):
+  // https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/registering-phone-numbers
+  // Adding/verifying a number is separate from registering it for Cloud API.
+  async addPhoneNumber(
+    wabaId: string,
+    phone: { countryCode: string; phoneNumber: string; displayName: string },
+    accessToken: string,
+  ): Promise<{ id: string }> {
+    const result = await this.request<{ id?: string }>(
+      `${this.baseUrl()}/${encodeURIComponent(wabaId)}/phone_numbers`, accessToken,
+      {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cc: phone.countryCode, phone_number: phone.phoneNumber, verified_name: phone.displayName }),
+      },
+    );
+    if (!result?.id) throw new HttpException('Meta did not return the new phone number ID.', 502);
+    return { id: result.id };
+  }
+
+  async requestPhoneNumberCode(
+    phoneNumberId: string,
+    codeMethod: 'SMS' | 'VOICE',
+    accessToken: string,
+  ): Promise<{ success: boolean }> {
+    const result = await this.request<{ success?: boolean }>(
+      `${this.baseUrl()}/${encodeURIComponent(phoneNumberId)}/request_code`, accessToken,
+      {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code_method: codeMethod, language: 'en_US' }),
+      },
+    );
+    return { success: result?.success === true };
+  }
+
+  async verifyPhoneNumberCode(
+    phoneNumberId: string,
+    code: string,
+    accessToken: string,
+  ): Promise<{ success: boolean }> {
+    const result = await this.request<{ success?: boolean }>(
+      `${this.baseUrl()}/${encodeURIComponent(phoneNumberId)}/verify_code`, accessToken,
+      {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      },
+    );
+    return { success: result?.success === true };
   }
 
   /**
@@ -606,6 +652,121 @@ export class MetaGraphService {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Facebook Login for Business — asset discovery
+  // ---------------------------------------------------------------------------
+
+  async getBusinessPortfolios(
+    accessToken: string,
+  ): Promise<Array<{ id: string; name: string }>> {
+    // BISU tokens expose their client portfolio through /me, not /me/businesses.
+    // https://developers.facebook.com/documentation/facebook-login/facebook-login-for-business
+    const identity = await this.request<{ id?: string; client_business_id?: string }>(
+      `${this.baseUrl()}/me?fields=client_business_id`, accessToken, { method: 'GET' },
+    );
+    if (identity.client_business_id) {
+      return [{ id: identity.client_business_id, name: identity.client_business_id }];
+    }
+    // Legacy user-token authorizations enumerate their portfolios explicitly.
+    const url = `${this.baseUrl()}/me/businesses?fields=${encodeURIComponent('id,name')}`;
+    return this.listAll<{ id: string; name: string }>(url, accessToken);
+  }
+
+  async getSharedWhatsappAccounts(
+    accessToken: string,
+  ): Promise<
+    Array<{
+      wabaId: string;
+      wabaName: string;
+      businessPortfolioId: string;
+      businessPortfolioName: string;
+      accountReviewStatus: string | null;
+    }>
+  > {
+    const portfolios = await this.getBusinessPortfolios(accessToken);
+
+    const results: Array<{
+      wabaId: string;
+      wabaName: string;
+      businessPortfolioId: string;
+      businessPortfolioName: string;
+      accountReviewStatus: string | null;
+    }> = [];
+    const discoveryErrors: unknown[] = [];
+
+    for (const portfolio of portfolios) {
+      const url = `${this.baseUrl()}/${encodeURIComponent(
+        portfolio.id,
+      )}/owned_whatsapp_business_accounts?fields=${encodeURIComponent(
+        'id,name,account_review_status',
+      )}`;
+      try {
+        const accounts = await this.listAll<{
+            id: string;
+            name?: string;
+            account_review_status?: string;
+        }>(url, accessToken);
+        for (const waba of accounts) {
+          results.push({
+            wabaId: waba.id,
+            wabaName: waba.name ?? `WABA ${waba.id}`,
+            businessPortfolioId: portfolio.id,
+            businessPortfolioName: portfolio.name,
+            accountReviewStatus: waba.account_review_status ?? null,
+          });
+        }
+      } catch (err) {
+        discoveryErrors.push(err);
+        this.logger.warn(
+          `Failed to list WABAs for portfolio ${portfolio.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    // An upstream permission or availability error does not mean the customer
+    // shared no accounts. Keep usable results from other portfolios, but surface
+    // the original failure when discovery could not find any usable accounts.
+    if (results.length === 0 && discoveryErrors.length > 0) {
+      throw discoveryErrors[0];
+    }
+
+    return results;
+  }
+
+  private async listAll<T>(initialUrl: string, accessToken: string): Promise<T[]> {
+    const collection = new URL(initialUrl);
+    const visited = new Set<string>();
+    const rows: T[] = [];
+    const ids = new Set<string>();
+    let next: string | undefined = initialUrl;
+    while (next) {
+      const url: URL = new URL(next, collection);
+      // Paging comes from an external response. Never forward credentials to a
+      // different origin/edge, or reuse access tokens embedded in paging URLs.
+      if (url.origin !== collection.origin || url.pathname !== collection.pathname) {
+        throw new HttpException('Meta returned an invalid pagination URL.', 502);
+      }
+      url.searchParams.delete('access_token');
+      for (const field of ['fields', 'limit']) {
+        if (!url.searchParams.has(field) && collection.searchParams.has(field)) {
+          url.searchParams.set(field, collection.searchParams.get(field)!);
+        }
+      }
+      const pageUrl: string = url.toString();
+      if (visited.has(pageUrl)) throw new HttpException('Meta returned a repeated pagination cursor.', 502);
+      visited.add(pageUrl);
+      const page: { data?: T[]; paging?: { next?: string } } = await this.request(pageUrl, accessToken, { method: 'GET' });
+      for (const row of page?.data ?? []) {
+        const id = (row as { id?: string }).id;
+        if (id && ids.has(id)) continue;
+        if (id) ids.add(id);
+        rows.push(row);
+      }
+      next = page?.paging?.next;
+    }
+    return rows;
+  }
+
   private async request<T>(
     url: string,
     accessToken: string,
@@ -624,7 +785,7 @@ export class MetaGraphService {
 
     let res: Response;
     try {
-      res = await fetch(url, { ...init, headers });
+      res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(20_000) });
     } catch (err) {
       // Transport-level failure (DNS / timeout / dropped connection — e.g. an
       // unstable network). `fetch` throws a generic TypeError("fetch failed");

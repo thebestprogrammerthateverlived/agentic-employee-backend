@@ -9,7 +9,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 
 import { Prisma } from '../generated/prisma/client';
 import { EnvConfig } from '../common/config/env.config';
@@ -19,7 +19,7 @@ import { PrismaService } from '../common/services/prisma.service';
 import { RedisService } from '../common/services/redis.service';
 import { CATALOG_DIRTY_SET_KEY } from '../catalog/catalog-dirty';
 import { CoexistenceService } from './coexistence/coexistence.service';
-import { MetaGraphService } from './meta-graph.service';
+import { MetaGraphService, type MetaPhoneNumberInfo } from './meta-graph.service';
 import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { WhatsappStatusService } from './whatsapp-status.service';
 
@@ -59,6 +59,25 @@ export interface ExchangeResult {
   resumed: boolean;
 }
 
+type ActivationAttempt = {
+  id: string;
+  businessId: string;
+  tokenEnc: string | null;
+  wabaId: string | null;
+  phoneNumberId: string | null;
+  requestedMode: string | null;
+  verifiedMode: string | null;
+  exchangeSteps: Prisma.JsonValue;
+  pinHash: string | null;
+  platformType: string | null;
+  isOnBizApp: boolean | null;
+  completedAt?: Date | null;
+  esCompletedAt?: Date | null;
+  esVersion?: string;
+  steps?: Prisma.JsonValue;
+  lastError?: string | null;
+};
+
 const ONBOARDING_CAP_KEY = 'onboarding:cap:count';
 const ONBOARDING_CAP_WINDOW_S = 7 * 24 * 60 * 60; // 7 days
 const ONBOARDING_CAP_RECEIPT_PREFIX = 'onboarding:cap:counted:';
@@ -89,6 +108,13 @@ export class OnboardingService {
    * after code exchange are recoverable.
    */
   async exchange(
+    businessId: string,
+    dto: { code: string; phoneNumberId?: string; wabaId: string; mode?: string },
+  ): Promise<ExchangeResult> {
+    return this.withActivationLock(businessId, () => this.exchangeLocked(businessId, dto));
+  }
+
+  private async exchangeLocked(
     businessId: string,
     dto: { code: string; phoneNumberId?: string; wabaId: string; mode?: string },
   ): Promise<ExchangeResult> {
@@ -137,6 +163,13 @@ export class OnboardingService {
       });
     }
 
+    // A newer special-flow authorization also retires completed Facebook
+    // consents; keep their original completion timestamp for audit/history.
+    await this.prisma.onboardingAttempt.updateMany({
+      where: { businessId, esVersion: 'flb', id: { not: attempt.id } },
+      data: { lastError: 'Superseded by a newer Embedded Signup authorization.' },
+    });
+
     // The new token is durable now. Retire earlier incomplete authorizations
     // so stale attempts cannot reappear as resumable or overdue registrations;
     // their token and session metadata remain available for audit.
@@ -157,7 +190,7 @@ export class OnboardingService {
     }
 
     // Now run remaining steps. Token is safe in the DB.
-    return this.runRemainingSteps(attempt, false);
+    return this.runRemainingStepsLocked(attempt, false);
   }
 
   /**
@@ -165,19 +198,21 @@ export class OnboardingService {
    * dashboard "Finish setup" button.
    */
   async resume(businessId: string): Promise<ExchangeResult> {
-    const attempt = await this.findLatestAuthorization(businessId);
+    return this.runActivation(businessId, async () => {
+      const attempt = await this.findLatestAuthorization(businessId);
 
-    if (!attempt || !this.canResumeAttempt(attempt)) {
-      throw new NotFoundException('No incomplete onboarding found for this business.');
-    }
+      if (!attempt || !this.canResumeAttempt(attempt)) {
+        throw new NotFoundException('No incomplete onboarding found for this business.');
+      }
 
-    if (!attempt.tokenEnc) {
-      throw new BadRequestException(
-        'This onboarding attempt has no saved token. The seller must restart Embedded Signup.',
-      );
-    }
+      if (!attempt.tokenEnc) {
+        throw new BadRequestException(
+          'This onboarding attempt has no saved token. The seller must restart Embedded Signup.',
+        );
+      }
 
-    return this.runRemainingSteps(attempt, true);
+      return { attempt, resumed: true };
+    });
   }
 
   /**
@@ -218,8 +253,10 @@ export class OnboardingService {
     wabaId?: string | null;
     exchangeSteps?: Prisma.JsonValue;
     steps?: Prisma.JsonValue;
+    lastError?: string | null;
   }): boolean {
     if (!attempt.tokenEnc || !attempt.wabaId) return false;
+    if (attempt.lastError?.startsWith('Superseded by ')) return false;
     const sessionEvents = Array.isArray(attempt.steps) ? attempt.steps : [];
     if (
       sessionEvents.some(
@@ -258,22 +295,51 @@ export class OnboardingService {
   // Core step runner
   // ---------------------------------------------------------------------------
 
-  private async runRemainingSteps(
-    attempt: {
-      id: string;
-      businessId: string;
-      tokenEnc: string | null;
-      wabaId: string | null;
-      phoneNumberId: string | null;
-      requestedMode: string | null;
-      verifiedMode: string | null;
-      exchangeSteps: Prisma.JsonValue;
-      pinHash: string | null;
-      platformType: string | null;
-      isOnBizApp: boolean | null;
-      completedAt?: Date | null;
-      esCompletedAt?: Date | null;
-    },
+  /** Shared by selection, generic recovery, and both authorization exchanges. */
+  async withActivationLock<T>(businessId: string, action: () => Promise<T>): Promise<T> {
+    const key = `whatsapp:facebook-activation:${businessId}`;
+    const claim = randomUUID();
+    if (!(await this.redis.set(key, claim, 'EX', 300, 'NX'))) {
+      throw new ConflictException('A WhatsApp connection is being activated. Please wait and refresh.');
+    }
+    try {
+      return await action();
+    } finally {
+      await this.redis.eval(
+        "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+        1, key, claim,
+      ).catch(() => undefined);
+    }
+  }
+
+  async runActivation(
+    businessId: string,
+    select: () => Promise<{ attempt: ActivationAttempt; resumed: boolean }>,
+  ): Promise<ExchangeResult> {
+    return this.withActivationLock(businessId, async () => {
+      const { attempt, resumed } = await select();
+      return this.runRemainingStepsLocked(attempt, resumed);
+    });
+  }
+
+  async runRemainingSteps(attempt: ActivationAttempt, resumed: boolean): Promise<ExchangeResult> {
+    // Capture identity before acquiring the lease: a caller may hold an old row.
+    const expected = { ...attempt };
+    return this.runActivation(expected.businessId, async () => {
+      const current = await this.prisma.onboardingAttempt.findFirst({
+        where: { id: expected.id, businessId: expected.businessId },
+      });
+      if (!current || ['tokenEnc', 'wabaId', 'phoneNumberId', 'requestedMode'].some(
+        key => current[key as keyof typeof current] !== expected[key as keyof ActivationAttempt],
+      )) {
+        throw new ConflictException('This WhatsApp selection has changed. Please refresh.');
+      }
+      return { attempt: current, resumed };
+    });
+  }
+
+  private async runRemainingStepsLocked(
+    attempt: ActivationAttempt,
     resumed: boolean,
   ): Promise<ExchangeResult> {
     if (!attempt.tokenEnc || !attempt.wabaId) {
@@ -284,6 +350,19 @@ export class OnboardingService {
     const steps = (attempt.exchangeSteps ?? {}) as ExchangeSteps;
     let phoneNumberId = attempt.phoneNumberId;
     const requestedMode = (attempt.requestedMode ?? 'full_migration') as 'coexistence' | 'full_migration';
+    const isFacebook = attempt.esVersion === 'flb' || attempt.esVersion === 'flb_activation';
+
+    if (attempt.lastError?.startsWith('Superseded by ')) {
+      throw new ConflictException('This authorization has been replaced. Please reconnect.');
+    }
+    const consentEvent = Array.isArray(attempt.steps) ? attempt.steps.find(event =>
+      event && typeof event === 'object' && !Array.isArray(event) && event.event === 'FACEBOOK_AUTHORIZATION',
+    ) : undefined;
+    const consentId = attempt.esVersion === 'flb' ? attempt.id :
+      consentEvent && typeof consentEvent === 'object' && !Array.isArray(consentEvent) && typeof consentEvent.attemptId === 'string'
+        ? consentEvent.attemptId : undefined;
+    // Validate before even marking resolve_phone complete on a retired consent.
+    if (isFacebook) await this.assertFacebookConsent(this.prisma, attempt.businessId, attempt.tokenEnc, consentId);
 
     // --- Step: resolve_phone ---
     if (!this.isDone(steps, 'resolve_phone')) {
@@ -315,11 +394,36 @@ export class OnboardingService {
       throw new BadRequestException('Could not resolve phone number ID.');
     }
 
+    const existingPhone = await this.assertAssetOwnership(this.prisma, attempt.businessId, attempt.wabaId, phoneNumberId);
+    const existingBusiness = await this.prisma.business.findUnique({
+      where: { id: attempt.businessId },
+      select: { whatsappPhoneNumberId: true, whatsappMetaPinHash: true },
+    });
+    let livePhoneInfo: MetaPhoneNumberInfo | null = null;
+    if (isFacebook) {
+      await this.assertFacebookConsent(this.prisma, attempt.businessId, attempt.tokenEnc, consentId);
+      const authorizedPhones = await this.meta.getPhoneNumbersForWaba(attempt.wabaId, accessToken);
+      if (!authorizedPhones.some((phone) => phone.id === phoneNumberId)) {
+        throw new BadRequestException('This number is no longer on the selected WhatsApp account. Please refresh Facebook Connect.');
+      }
+      livePhoneInfo = await this.meta.getPhoneNumberInfo(phoneNumberId, accessToken);
+      // Ordinary Facebook consent can reconnect an existing coexistence number;
+      // onboarding a Business App number itself requires special Embedded Signup.
+      // https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users
+      if (livePhoneInfo.is_on_biz_app && livePhoneInfo.platform_type !== 'CLOUD_API') {
+        throw new BadRequestException('Connect this WhatsApp Business App number using the Business App Embedded Signup option first.');
+      }
+      if (requestedMode === 'coexistence' && !livePhoneInfo.is_on_biz_app) {
+        throw new BadRequestException('This number is not connected in Business App coexistence mode.');
+      }
+    }
+
     // --- Step: verify_mode ---
     let verifiedMode = attempt.verifiedMode ?? requestedMode;
     if (!this.isDone(steps, 'verify_mode')) {
       try {
-        const info = await this.meta.getPhoneNumberInfo(phoneNumberId, accessToken);
+        const info = livePhoneInfo ?? await this.meta.getPhoneNumberInfo(phoneNumberId, accessToken);
+        livePhoneInfo = info;
         const isOnBizApp = info.is_on_biz_app === true;
         const platformType = info.platform_type ?? null;
 
@@ -360,24 +464,28 @@ export class OnboardingService {
     }
 
     // --- Step: register (full_migration only, skip for coexistence) ---
-    let pinHash = attempt.pinHash;
+    const previousPinHash = existingPhone?.metaPinHash ??
+      (existingBusiness?.whatsappPhoneNumberId === phoneNumberId ? existingBusiness.whatsappMetaPinHash : null);
+    let pinHash = attempt.pinHash ?? previousPinHash;
     if (!this.isDone(steps, 'register')) {
       try {
         if (verifiedMode === 'full_migration') {
-          const pin = randomInt(0, 1_000_000).toString().padStart(6, '0');
-          try {
-            await this.meta.registerPhoneNumber(phoneNumberId, pin, accessToken);
-          } catch (regErr) {
-            // Tolerate "already registered" — the number may have been registered
-            // in a previous attempt or by another app sharing the WABA (Stage 5).
-            const errMsg = (regErr as Error).message ?? '';
-            if (errMsg.includes('already registered') || errMsg.includes('already_registered')) {
-              this.logger.log(`Phone ${phoneNumberId} already registered — treating as success.`);
-            } else {
-              throw regErr;
+          livePhoneInfo ??= await this.meta.getPhoneNumberInfo(phoneNumberId, accessToken);
+          // A live CONNECTED number is already registered. Reauthorization must
+          // not replace its PIN or claim that a newly generated PIN was applied.
+          if (livePhoneInfo.status !== 'CONNECTED' || livePhoneInfo.platform_type !== 'CLOUD_API') {
+            const pin = randomInt(0, 1_000_000).toString().padStart(6, '0');
+            try {
+              await this.meta.registerPhoneNumber(phoneNumberId, pin, accessToken);
+              pinHash = this.status.hashPin(pin);
+            } catch (regErr) {
+              const message = (regErr as Error).message ?? '';
+              if (!message.includes('already registered') && !message.includes('already_registered')) throw regErr;
+              const freshInfo = await this.meta.getPhoneNumberInfo(phoneNumberId, accessToken);
+              if (freshInfo.status !== 'CONNECTED' || freshInfo.platform_type !== 'CLOUD_API') throw regErr;
+              pinHash = previousPinHash;
             }
           }
-          pinHash = this.status.hashPin(pin);
         }
         await this.updateAttempt(attempt.id, {
           pinHash,
@@ -428,7 +536,10 @@ export class OnboardingService {
         // 7.1: Set onboardingPath from the verified connection mode.
         const pathValue =
           verifiedMode === 'coexistence' ? 'COEXISTENCE' : 'NEW';
-        await this.prisma.business.update({
+        await this.prisma.$transaction(async (tx) => {
+          if (isFacebook) await this.assertFacebookConsent(tx, attempt.businessId, attempt.tokenEnc!, consentId);
+          await this.assertAssetOwnership(tx, attempt.businessId, attempt.wabaId!, phoneNumberId!);
+          await tx.business.update({
           where: { id: attempt.businessId },
           data: {
             whatsappPhoneNumberId: phoneNumberId,
@@ -445,13 +556,13 @@ export class OnboardingService {
               verifiedMode === 'coexistence' ? 'COEXISTENCE' : 'FULL_MIGRATION',
             onboardingPath: pathValue as 'NEW' | 'COEXISTENCE' | 'MIGRATION',
           },
-        });
+          });
 
         // Stage 3 dual-write: also persist to WhatsappAccount + PhoneNumber.
         if (attempt.wabaId && attempt.tokenEnc) {
           const connMode =
             verifiedMode === 'coexistence' ? 'COEXISTENCE' : 'FULL_MIGRATION';
-          const wa = await this.prisma.whatsappAccount.upsert({
+          const wa = await tx.whatsappAccount.upsert({
             where: { wabaId: attempt.wabaId },
             create: {
               businessId: attempt.businessId,
@@ -465,7 +576,11 @@ export class OnboardingService {
               connectionMode: connMode as 'COEXISTENCE' | 'FULL_MIGRATION',
             },
           });
-          await this.prisma.phoneNumber.upsert({
+          await tx.phoneNumber.updateMany({
+            where: { whatsappAccount: { businessId: attempt.businessId }, isPrimary: true },
+            data: { isPrimary: false },
+          });
+          await tx.phoneNumber.upsert({
             where: { phoneNumberId },
             create: {
               whatsappAccountId: wa.id,
@@ -478,6 +593,8 @@ export class OnboardingService {
               connectedAt: new Date(),
             },
             update: {
+              whatsappAccountId: wa.id,
+              isPrimary: true,
               displayPhone: displayPhone,
               displayName: displayName,
               metaPinHash: pinHash,
@@ -486,6 +603,7 @@ export class OnboardingService {
             },
           });
         }
+        }, { isolationLevel: 'Serializable' });
 
         await this.status.invalidateCache(attempt.businessId);
         void this.redis.sadd(CATALOG_DIRTY_SET_KEY, attempt.businessId).catch(() => {});
@@ -545,7 +663,7 @@ export class OnboardingService {
 
     // Coexistence history sync is best-effort and happens after connection state
     // is durably finalized.
-    if (completionClaimed && verifiedMode === 'coexistence' && this.coexistence) {
+    if (completionClaimed && !isFacebook && verifiedMode === 'coexistence' && this.coexistence) {
       try {
         const existingSync = await this.prisma.coexistenceSync.findFirst({
           where: {
@@ -632,7 +750,7 @@ export class OnboardingService {
   // 1.9 Onboarding cap
   // ---------------------------------------------------------------------------
 
-  private async enforceOnboardingCap(): Promise<void> {
+  async enforceOnboardingCap(): Promise<void> {
     const cap = this.config?.get('WHATSAPP_ONBOARDING_WEEKLY_LIMIT', { infer: true }) ?? 0;
     if (cap === 0) return;
     const count = await this.getOnboardingCount();
@@ -725,4 +843,46 @@ export class OnboardingService {
       // Don't let a DB write failure mask the original error.
     }
   }
+  private async assertAssetOwnership(
+    client: Pick<Prisma.TransactionClient, 'whatsappAccount' | 'phoneNumber' | 'business'>,
+    businessId: string,
+    wabaId: string,
+    phoneNumberId: string,
+  ) {
+    const account = await client.whatsappAccount.findUnique({ where: { wabaId }, select: { businessId: true } });
+    if (account && account.businessId !== businessId) {
+      throw new ConflictException('This WhatsApp account is already connected to another business.');
+    }
+    const phone = await client.phoneNumber.findUnique({
+      where: { phoneNumberId },
+      select: { metaPinHash: true, whatsappAccount: { select: { businessId: true } } },
+    });
+    if (phone && phone.whatsappAccount.businessId !== businessId) {
+      throw new ConflictException('This number is already connected to another business.');
+    }
+    const legacyWabaOwner = await client.business.findFirst({
+      where: { whatsappWabaId: wabaId, id: { not: businessId } }, select: { id: true },
+    });
+    const legacyPhoneOwner = await client.business.findUnique({ where: { whatsappPhoneNumberId: phoneNumberId }, select: { id: true } });
+    if (legacyWabaOwner || (legacyPhoneOwner && legacyPhoneOwner.id !== businessId)) {
+      throw new ConflictException('This WhatsApp account or number is already connected to another business.');
+    }
+    return phone;
+  }
+
+  private async assertFacebookConsent(
+    client: Pick<Prisma.TransactionClient, 'onboardingAttempt'>,
+    businessId: string,
+    tokenEnc: string,
+    consentId?: string,
+  ): Promise<void> {
+    const consent = await client.onboardingAttempt.findFirst({
+      where: { businessId, esVersion: 'flb', tokenEnc: { not: null } },
+      orderBy: { createdAt: 'desc' }, select: { id: true, tokenEnc: true, lastError: true },
+    });
+    if (!consent || consent.tokenEnc !== tokenEnc || consent.lastError?.startsWith('Superseded by ') || (consentId && consent.id !== consentId)) {
+      throw new ConflictException('This Facebook authorization has been replaced. Please refresh Facebook Connect.');
+    }
+  }
+
 }

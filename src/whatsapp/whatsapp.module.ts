@@ -9,6 +9,7 @@ import { ControlRouterService } from './control-router.service';
 import { ConversationalComponentsService } from './conversational-components.service';
 import { ConversationWindowService } from './conversation-window.service';
 import { EmbeddedSignupController } from './embedded-signup.controller';
+import { FacebookConnectController } from './facebook-connect.controller';
 import { OnboardingService } from './onboarding.service';
 import { OutboundNotificationService } from './outbound-notification.service';
 import { MetaGraphService } from './meta-graph.service';
@@ -52,6 +53,7 @@ import { TemplateGuardrailsService } from './template-guardrails.service';
   controllers: [
     WhatsappWebhookController,
     EmbeddedSignupController,
+    FacebookConnectController,
     WhatsappStatusController,
     TemplatesController,
     WebhookHealthController,
