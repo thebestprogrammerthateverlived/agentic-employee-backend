@@ -4,6 +4,71 @@ import { ConfigService } from '@nestjs/config';
 import { EnvConfig } from '../common/config/env.config';
 import { MetaGraphService } from './meta-graph.service';
 
+describe('Meta token exchange safety', () => {
+  afterEach(() => jest.restoreAllMocks());
+  const setup = () => new MetaGraphService(new ConfigService<EnvConfig, true>({ META_APP_ID: 'app-id', META_APP_SECRET: 'app-secret' }));
+  it('bounds the entire exchange with a 20-second abort signal', async () => {
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ access_token: 'token' })));
+    await expect(setup().exchangeCodeForToken('secret-code')).resolves.toMatchObject({ accessToken: 'token' });
+    expect(timeout).toHaveBeenCalledWith(20_000);
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(timeout.mock.results[0].value);
+  });
+  it.each(['network', 'upstream', 'invalid-json'])('does not expose credentials from %s failures', async kind => {
+    const service = setup(); const log = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    if (kind === 'network') fetchMock.mockRejectedValue(new Error('secret-code app-secret token-value'));
+    else fetchMock.mockResolvedValue(new Response(kind === 'invalid-json' ? 'secret-code app-secret token-value' : JSON.stringify({ error: { message: 'secret-code app-secret token-value' } }), { status: kind === 'upstream' ? 400 : 200 }));
+    let error: unknown;
+    try { await service.exchangeCodeForToken('secret-code'); } catch (caught) { error = caught; }
+    expect(error).toBeDefined();
+    expect(`${String(error)} ${JSON.stringify(log.mock.calls)}`).not.toMatch(/secret-code|app-secret|token-value/);
+  });
+});
+
+describe('Embedded Signup v4 scoped WABA discovery', () => {
+  afterEach(() => jest.restoreAllMocks());
+  const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const setup = () => new MetaGraphService(new ConfigService<EnvConfig, true>({ META_APP_ID: 'app-id', META_APP_SECRET: 'app-secret' }));
+  it('collects all deduplicated WABA targets without requesting user portfolios', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ data: { is_valid: true, app_id: 'app-id', granular_scopes: [
+      { scope: 'whatsapp_business_management', target_ids: ['11111', '22222'] },
+      { scope: 'whatsapp_business_messaging', target_ids: ['11111'] },
+      { scope: 'business_management', target_ids: ['99999'] },
+    ] } })).mockResolvedValueOnce(response({ id: '11111', name: 'One', owner_business_info: { id: '10000', name: 'Owner One' } })).mockResolvedValueOnce(response({ id: '22222', name: 'Two' }));
+    const assets = await (setup() as any).getEmbeddedSignupWhatsappAccounts('customer-token');
+    expect(assets.map((asset: any) => asset.wabaId)).toEqual(['11111', '22222']);
+    expect(assets[0]).toMatchObject({ businessPortfolioId: '10000', businessPortfolioName: 'Owner One' });
+    expect(fetchMock.mock.calls).toHaveLength(3);
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer app-id|app-secret' });
+    expect(fetchMock.mock.calls.slice(1).every(call => (call[1]?.headers as any)?.Authorization === 'Bearer customer-token')).toBe(true);
+    expect(fetchMock.mock.calls.some(call => String(call[0]).includes('/me/businesses'))).toBe(false);
+  });
+  it.each([{ is_valid: false, app_id: 'app-id' }, { is_valid: true, app_id: 'another-app' }])('rejects invalid or foreign app consent', async data => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(response({ data }));
+    await expect((setup() as any).getEmbeddedSignupWhatsappAccounts('customer-token')).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('discovers management targets without adding messaging-only assets', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response({ data: { is_valid: true, app_id: 'app-id', granular_scopes: [
+        { scope: 'whatsapp_business_management', target_ids: ['11111'] },
+        { scope: 'whatsapp_business_messaging', target_ids: ['99999'] },
+      ] } }))
+      .mockResolvedValueOnce(response({ id: '11111', name: 'Managed' }));
+    await expect(setup().getEmbeddedSignupWhatsappAccounts('customer-token')).resolves.toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('sanitizes debug-token network and upstream failures', async () => {
+    const service = setup(); const log = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('customer-token app-secret'));
+    let error: unknown;
+    try { await (service as any).getEmbeddedSignupWhatsappAccounts('customer-token'); } catch (caught) { error = caught; }
+    expect(error).toBeDefined();
+    expect(`${String(error)} ${JSON.stringify(log.mock.calls)}`).not.toMatch(/customer-token|app-secret/);
+  });
+});
+
 describe('MetaGraphService account discovery', () => {
   let service: MetaGraphService;
   let fetchMock: jest.SpyInstance;

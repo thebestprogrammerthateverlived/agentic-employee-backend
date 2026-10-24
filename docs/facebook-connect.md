@@ -1,8 +1,24 @@
 # Facebook Connect: implementation and setup
 
-Updated October 21, 2026.
+Updated October 24, 2026.
 
-The main WhatsApp connection entry is **Connect with Facebook**. After a business authorizes Facebook Login for Business, the app opens a modal listing its accessible WhatsApp Business Accounts and numbers. The business chooses one active AI number, can add a number to an existing account, and can request/submit an SMS or voice verification code.
+The main WhatsApp connection entry is **Connect with Facebook**, using mobile-compatible WhatsApp Embedded Signup v4. Meta may open its own window. The dashboard refreshes saved state when the customer returns and after reload. The business explicitly chooses and activates one AI number in the existing number manager.
+
+## Mobile authorization and recovery
+
+The verified main configuration is **WhatsApp Onboarding v4**, `1369713196223022`, selected with `VITE_META_CONFIG_ID_V4`. Its variation is WhatsApp Embedded Signup; required products are WhatsApp Cloud API and Marketing Messages API for WhatsApp; permissions are `whatsapp_business_management` and `whatsapp_business_messaging`. The existing system-user token expiration is **Never**. No expiration or Meta settings were changed. Stable v4 uses this configuration with empty `extras`.
+
+The General configuration below remains available for existing connections; it is no longer the main launch path. Meta documents that General Facebook Login for Business system-user tokens are unsupported on mobile, while WhatsApp Embedded Signup supports mobile and desktop. See [overview](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/overview), [implementation](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation/), and [v4 versions](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions).
+
+- JWT-protected `POST /whatsapp/facebook-connect/authorize` accepts `{code, clientSessionId}` (UUID v4), saves encrypted token-only consent atomically, and returns only `{attemptId}`. Repeating the same tenant/launch reuses the saved consent. Retired attempts cannot replace newer consent.
+- Asset discovery is a separate `GET /assets?attemptId=...`. v4 uses every management-scoped WABA target from token debugging, without requiring broad business portfolio permission. See [Meta account management](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/manage-accounts/).
+- `GET /status` optionally returns the saved `clientSessionId`, so a lost authorization response can be recovered. Older saved authorizations remain manageable without a launch ID.
+- Completion may arrive before or after the code. `POST /whatsapp/embedded-signup/step` accepts `{attemptId, clientSessionId, sessionData:{event,wabaId,phoneNumberId?}}` and returns HTTP 204. Tenant, current consent, session, event and actual asset membership are validated. Completion never selects a phone.
+- Facebook authorization saved is separate from WhatsApp connected. Only explicit successful activation establishes the active connection. Cancellation or discovery errors preserve previous working credentials.
+- Coexistence history starts only for `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING` with an exact newly onboarded phone matching explicit activation and live coexistence status. WABA-only or ordinary FINISH events cannot start history. The original completion time bounds the 24-hour sync window.
+- Codes and tokens stay out of browser storage and logs. Token exchange has a 20-second timeout. Browser recovery metadata contains only tenant, random launch ID and start time and expires after ten minutes.
+
+Production origin and SDK allowlists, enabled account/history/state/echo webhook fields, and live Advanced Access for both WhatsApp permissions were checked read-only before reuse. Real consenting-business tests on Android Chrome, iPhone Safari and desktop are still required; automated mocks do not establish mobile acceptance.
 
 ## Configuration created
 
@@ -27,7 +43,7 @@ VITE_META_FLB_CONFIG_ID=1099938236177036
 
 The existing `VITE_META_APP_ID` was checked against the Meta app before this value was saved. Other environment values were preserved. This is a public configuration ID, not an access token. CI/remote build environments must receive this same setting before a frontend deployment. Build the frontend with its existing guarded `bun run build` command.
 
-Keep `VITE_META_CONFIG_ID_V4` for the separate WhatsApp Business App coexistence/migration setup. It must not replace the General configuration ID. Missing Facebook configuration shows a disabled Facebook Connect button rather than silently opening Embedded Signup.
+Use `VITE_META_CONFIG_ID_V4` for the main button and retain existing contextual Business App coexistence/migration setup. Keep the General configuration for legacy connections. Missing v4 configuration shows a disabled button.
 
 This replaces the earlier 60-day configuration `1876141566905549`. The replacement was created after the owner requested **Never**, and the saved Meta dashboard settings were inspected to confirm the variation, token type, expiration, and three permissions.
 
@@ -54,7 +70,7 @@ Number creation and verification do not by themselves register a number for Clou
 3. With a consenting test business, authorize Facebook, inspect its real accounts/numbers, add a test number if needed, request/submit a code, activate it, and verify messaging on the selected number.
 4. Check interrupted selection, expired/withdrawn access, a different account selection, and reopening management after connection. Verify that changing the AI number stops AI processing on the previous number.
 
-No production deployment or real customer phone-number creation, verification, deletion, or messaging was performed during implementation. Local tests and the browser preview use mocks and do not replace the real business check.
+Local tests use mocks and do not replace the real business check. Release and production verification records are in the workspace's `nextSteps.md`.
 
 ## Sources verified during this work
 

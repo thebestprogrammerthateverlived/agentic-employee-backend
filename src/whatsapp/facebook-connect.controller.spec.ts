@@ -46,6 +46,7 @@ function setup() {
     requestPhoneNumberCode: jest.fn(async () => ({ success: true })),
     verifyPhoneNumberCode: jest.fn(async () => ({ success: true })),
   };
+  prisma.$transaction = jest.fn(async (action: any) => action(prisma));
   const onboarding: any = {
     withActivationLock: jest.fn(async (_businessId: string, action: any) => action()),
     runActivation: jest.fn(async (_businessId: string, select: any) => { const { attempt, resumed } = await select(); return onboarding.runRemainingSteps(attempt, resumed); }),

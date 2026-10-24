@@ -31,9 +31,13 @@ export class CoexistenceService {
   // 2.3 — Init sync: called right after a coexistence onboarding completes
   // ---------------------------------------------------------------------------
 
-  async initSync(businessId: string, phoneNumberId: string): Promise<void> {
+  async initSync(businessId: string, phoneNumberId: string, onboardingCompletedAt?: Date): Promise<void> {
+    const remaining = onboardingCompletedAt
+      ? SYNC_DEADLINE_MS - (Date.now() - onboardingCompletedAt.getTime())
+      : SYNC_DEADLINE_MS;
+    if (remaining <= 0) return;
     const sync = await this.prisma.coexistenceSync.create({
-      data: { businessId, phoneNumberId },
+      data: { businessId, phoneNumberId, ...(onboardingCompletedAt ? { createdAt: onboardingCompletedAt } : {}) },
     });
 
     await this.syncQueue.enqueue({
@@ -44,13 +48,13 @@ export class CoexistenceService {
     // Warning job at 1 hour
     await this.syncQueue.enqueueDelayed(
       { type: 'deadline_check', syncId: sync.id },
-      WARNING_THRESHOLD_MS,
+      Math.max(0, remaining - (SYNC_DEADLINE_MS - WARNING_THRESHOLD_MS)),
     );
 
     // Hard deadline at 24 hours
     await this.syncQueue.enqueueDelayed(
       { type: 'deadline_check', syncId: sync.id },
-      SYNC_DEADLINE_MS,
+      remaining,
     );
 
     this.logger.log(
@@ -68,6 +72,10 @@ export class CoexistenceService {
     });
     if (!sync) throw new NotFoundException(`CoexistenceSync ${syncId} not found`);
     if (sync.completedAt || sync.failedAt) return;
+    if (Date.now() - sync.createdAt.getTime() >= SYNC_DEADLINE_MS) {
+      await this.failSync(syncId, 'Sync deadline expired (24 hours from onboarding)');
+      return;
+    }
 
     const creds = await this.credResolver.getCredentialsForBusiness(sync.businessId);
     if (!creds) {
@@ -77,7 +85,7 @@ export class CoexistenceService {
 
     const accessToken = creds.token;
     const now = new Date();
-    const deadline = new Date(now.getTime() + SYNC_DEADLINE_MS);
+    const deadline = new Date(sync.createdAt.getTime() + SYNC_DEADLINE_MS);
 
     // --- Contacts sync (must go first per Meta docs) ---
     if (!sync.contactsSyncFired) {

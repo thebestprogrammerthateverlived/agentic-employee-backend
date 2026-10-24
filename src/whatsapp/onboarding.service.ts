@@ -22,6 +22,8 @@ import { CoexistenceService } from './coexistence/coexistence.service';
 import { MetaGraphService, type MetaPhoneNumberInfo } from './meta-graph.service';
 import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { WhatsappStatusService } from './whatsapp-status.service';
+import { OnboardingStepDto } from './dto/onboarding-step.dto';
+import { facebookSessionSteps, isEmbeddedSignupConsent } from './facebook-connect-session';
 
 /**
  * Exchange step names. Each is individually idempotent and recorded in
@@ -312,6 +314,99 @@ export class OnboardingService {
     }
   }
 
+  /** FINISH may arrive before selection or after activation; it never selects a phone. */
+  async recordFacebookCompletion(businessId: string, dto: OnboardingStepDto): Promise<void> {
+    return this.withActivationLock(businessId, async () => {
+      const consent = await this.prisma.onboardingAttempt.findFirst({
+        where: { businessId, esVersion: 'flb', tokenEnc: { not: null } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!consent || !consent.tokenEnc) throw new NotFoundException('Facebook signup authorization not found.');
+      if (consent.id !== dto.attemptId || consent.lastError?.startsWith('Superseded by ')) {
+        throw new ConflictException('This Facebook signup authorization has been replaced. Please reconnect.');
+      }
+      const metadata = facebookSessionSteps(consent.exchangeSteps);
+      if (!isEmbeddedSignupConsent(consent.exchangeSteps) || !dto.clientSessionId || metadata.token_exchange?.clientSessionId !== dto.clientSessionId || !dto.sessionData) {
+        throw new BadRequestException('This completion does not match the saved Facebook signup session.');
+      }
+      const completion = dto.sessionData;
+      const saved = metadata.embedded_signup_completion;
+      if (saved) {
+        if (saved.event !== completion.event || saved.wabaId !== completion.wabaId || saved.phoneNumberId !== completion.phoneNumberId) {
+          throw new ConflictException('This signup session already has different completion details.');
+        }
+        await this.tryFacebookCoexistenceSync(consent);
+        return;
+      }
+      const accessToken = this.encryption.decrypt(consent.tokenEnc);
+      const wabas = await this.meta.getEmbeddedSignupWhatsappAccounts(accessToken);
+      if (!wabas.some(waba => waba.wabaId === completion.wabaId)) {
+        throw new BadRequestException('This WhatsApp account is not available in the saved Facebook authorization.');
+      }
+      if (completion.phoneNumberId) {
+        const phones = await this.meta.getPhoneNumbersForWaba(completion.wabaId, accessToken);
+        if (!phones.some(phone => phone.id === completion.phoneNumberId)) {
+          throw new BadRequestException('This phone number does not belong to the completed WhatsApp account.');
+        }
+        await this.assertAssetOwnership(this.prisma, businessId, completion.wabaId, completion.phoneNumberId);
+      }
+      const at = new Date();
+      const updated = await this.prisma.onboardingAttempt.update({
+        where: { id: consent.id },
+        data: {
+          esCompletedAt: at,
+          exchangeSteps: {
+            ...consent.exchangeSteps as Prisma.JsonObject,
+            embedded_signup_completion: {
+              event: completion.event, wabaId: completion.wabaId,
+              ...(completion.phoneNumberId ? { phoneNumberId: completion.phoneNumberId } : {}),
+              at: at.toISOString(),
+            },
+          },
+        },
+      });
+      await this.tryFacebookCoexistenceSync(updated);
+    });
+  }
+
+  /** Called only while holding the business activation lease, after durable persistence. */
+  private async tryFacebookCoexistenceSync(consent: ActivationAttempt): Promise<void> {
+    const completion = facebookSessionSteps(consent.exchangeSteps).embedded_signup_completion;
+    if (!this.coexistence || !isEmbeddedSignupConsent(consent.exchangeSteps) || completion?.event !== 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' || !completion.phoneNumberId || !consent.tokenEnc) return;
+    const completedAt = new Date(completion.at);
+    const elapsed = Date.now() - completedAt.getTime();
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= 24 * 60 * 60 * 1000) return;
+    try {
+      const business = await this.prisma.business.findUnique({
+        where: { id: consent.businessId }, select: { whatsappWabaId: true, whatsappPhoneNumberId: true },
+      });
+      if (business?.whatsappWabaId !== completion.wabaId || business.whatsappPhoneNumberId !== completion.phoneNumberId) return;
+      let selection = consent;
+      if (selection.wabaId !== completion.wabaId || selection.phoneNumberId !== completion.phoneNumberId || (selection.exchangeSteps as any)?.persist?.status !== 'done') {
+        const activation = await this.prisma.onboardingAttempt.findFirst({
+          where: { businessId: consent.businessId, esVersion: 'flb_activation', tokenEnc: consent.tokenEnc, wabaId: completion.wabaId, phoneNumberId: completion.phoneNumberId, completedAt: { not: null } },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!activation || !Array.isArray(activation.steps) || !activation.steps.some(event => event && typeof event === 'object' && !Array.isArray(event) && event.event === 'FACEBOOK_AUTHORIZATION' && event.attemptId === consent.id) || (activation.exchangeSteps as any)?.persist?.status !== 'done') return;
+        selection = activation;
+      }
+      const phone = await this.prisma.phoneNumber.findUnique({
+        where: { phoneNumberId: completion.phoneNumberId }, include: { whatsappAccount: true },
+      });
+      if (!phone || phone.whatsappAccount.businessId !== consent.businessId || phone.whatsappAccount.wabaId !== completion.wabaId || phone.whatsappAccount.tokenEnc !== consent.tokenEnc) return;
+      const existingSync = await this.prisma.coexistenceSync.findFirst({
+        where: { businessId: consent.businessId, phoneNumberId: completion.phoneNumberId, createdAt: { gte: completedAt } }, select: { id: true },
+      });
+      if (existingSync) return;
+      const info = await this.meta.getPhoneNumberInfo(completion.phoneNumberId, this.encryption.decrypt(consent.tokenEnc));
+      if (info.is_on_biz_app !== true || info.platform_type !== 'CLOUD_API') return;
+      await this.coexistence.initSync(consent.businessId, completion.phoneNumberId, completedAt);
+    } catch {
+      // History is best-effort; preserve the connected phone and durable FINISH.
+      this.logger.warn(`Could not initialize Facebook signup history sync for business=${consent.businessId}`);
+    }
+  }
+
   async runActivation(
     businessId: string,
     select: () => Promise<{ attempt: ActivationAttempt; resumed: boolean }>,
@@ -402,6 +497,12 @@ export class OnboardingService {
     let livePhoneInfo: MetaPhoneNumberInfo | null = null;
     if (isFacebook) {
       await this.assertFacebookConsent(this.prisma, attempt.businessId, attempt.tokenEnc, consentId);
+      if (isEmbeddedSignupConsent(attempt.exchangeSteps)) {
+        const wabas = await this.meta.getEmbeddedSignupWhatsappAccounts(accessToken);
+        if (!wabas.some(waba => waba.wabaId === attempt.wabaId)) {
+          throw new BadRequestException('This WhatsApp account is no longer in the saved Facebook signup authorization.');
+        }
+      }
       const authorizedPhones = await this.meta.getPhoneNumbersForWaba(attempt.wabaId, accessToken);
       if (!authorizedPhones.some((phone) => phone.id === phoneNumberId)) {
         throw new BadRequestException('This number is no longer on the selected WhatsApp account. Please refresh Facebook Connect.');
@@ -679,6 +780,10 @@ export class OnboardingService {
           `Coexistence sync init failed for business=${attempt.businessId}: ${(syncErr as Error).message}`,
         );
       }
+    }
+    if (isFacebook && consentId) {
+      const consent = await this.prisma.onboardingAttempt.findFirst({ where: { id: consentId, businessId: attempt.businessId, esVersion: 'flb' } });
+      if (consent) await this.tryFacebookCoexistenceSync(consent);
     }
 
     this.logger.log(

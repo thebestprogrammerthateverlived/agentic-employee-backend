@@ -243,30 +243,11 @@ export class MetaGraphService {
     });
     const url = `${this.baseUrl()}/oauth/access_token?${params.toString()}`;
 
-    let res: Response;
-    try {
-      res = await fetch(url, { method: 'GET' });
-    } catch (err) {
-      this.logger.error(
-        `Meta oauth/access_token network error: ${(err as Error).message}`,
-      );
-      throw new ServiceUnavailableException(
-        "Couldn't reach WhatsApp (Meta) — please check your internet connection and try again.",
-      );
-    }
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      this.logger.error(`Meta oauth/access_token ${res.status}: ${text}`);
-      throw new HttpException(
-        this.parseMetaError(text) ?? `Meta token exchange failed: ${res.status}`,
-        res.status >= 500 ? 502 : res.status,
-      );
-    }
-    const data = (await res.json()) as {
+    const data = await this.sensitiveGet<{
       access_token?: string;
       token_type?: string;
       expires_in?: number;
-    };
+    }>(url, 'token exchange');
     if (!data.access_token) {
       throw new HttpException(
         'Meta oauth response missing access_token',
@@ -278,6 +259,65 @@ export class MetaGraphService {
       tokenType: data.token_type ?? 'bearer',
       expiresIn: data.expires_in,
     };
+  }
+
+  /**
+   * Embedded Signup grants WABA-scoped permissions, without business_management.
+   * Use every granular management target from debug_token instead of /me/businesses.
+   * https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/manage-accounts/
+   * https://developers.facebook.com/documentation/business-messaging/whatsapp/marketing-messages/onboarding
+   */
+  async getEmbeddedSignupWhatsappAccounts(accessToken: string) {
+    const appId = this.config.get('META_APP_ID', { infer: true });
+    const appSecret = this.config.get('META_APP_SECRET', { infer: true });
+    if (!appId || !appSecret) throw new ServiceUnavailableException('Meta application credentials are not configured.');
+    const params = new URLSearchParams({ input_token: accessToken });
+    const { data } = await this.sensitiveGet<{
+      data?: { is_valid?: boolean; app_id?: string; granular_scopes?: Array<{ scope?: string; target_ids?: string[] }> };
+    }>(`${this.baseUrl()}/debug_token?${params.toString()}`, 'authorization verification', `${appId}|${appSecret}`);
+    if (!data?.is_valid || data.app_id !== appId) {
+      throw new HttpException('This Facebook authorization is invalid or belongs to another application. Please reconnect.', 403);
+    }
+    const ids = [...new Set((data.granular_scopes ?? [])
+      .filter(scope => scope.scope === 'whatsapp_business_management')
+      .flatMap(scope => scope.target_ids ?? [])
+      .filter(id => typeof id === 'string' && /^\d+$/.test(id)))];
+    const accounts = [];
+    for (const wabaId of ids) {
+      const account = await this.sensitiveGet<{
+        id?: string; name?: string; account_review_status?: string;
+        owner_business_info?: { id?: string; name?: string };
+      }>(`${this.baseUrl()}/${encodeURIComponent(wabaId)}?fields=id,name,account_review_status,owner_business_info`, 'WhatsApp account discovery', accessToken);
+      if (account.id !== wabaId) throw new HttpException('Could not verify the shared WhatsApp account.', 502);
+      accounts.push({
+        wabaId, wabaName: account.name ?? wabaId,
+        businessPortfolioId: account.owner_business_info?.id ?? '',
+        businessPortfolioName: account.owner_business_info?.name ?? 'Unknown business portfolio',
+        accountReviewStatus: account.account_review_status ?? null,
+      });
+    }
+    return accounts;
+  }
+
+  /** Never log URLs, upstream bodies or network messages from secret-bearing calls. */
+  private async sensitiveGet<T>(url: string, operation: string, accessToken?: string): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'GET', signal: AbortSignal.timeout(20_000),
+        ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
+      });
+      if (!res.ok) {
+        // Do not read or parse an error body that may echo the request secrets.
+        this.logger.error(`Meta ${operation} failed with HTTP ${res.status}`);
+        throw new HttpException(`Meta ${operation} failed. Please retry or reconnect with Facebook.`, res.status >= 500 ? 502 : res.status);
+      }
+      return await res.json() as T;
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      this.logger.error(`Meta ${operation} failed or timed out`);
+      throw new ServiceUnavailableException(`Meta ${operation} could not be completed. Please try again.`);
+    }
   }
 
   /**

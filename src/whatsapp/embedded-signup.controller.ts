@@ -130,8 +130,12 @@ export class EmbeddedSignupController {
     @CurrentUser('businessId') businessId: string,
     @Body() dto: OnboardingStepDto,
   ): Promise<void> {
+    if (dto.attemptId || dto.clientSessionId || dto.sessionData) {
+      await this.onboarding.recordFacebookCompletion(businessId, dto);
+      return;
+    }
     const stepEntry = {
-      event: dto.event,
+      event: dto.event!,
       currentStep: dto.currentStep,
       timestamp: new Date().toISOString(),
       ...(dto.errorMessage ? { errorMessage: dto.errorMessage } : {}),

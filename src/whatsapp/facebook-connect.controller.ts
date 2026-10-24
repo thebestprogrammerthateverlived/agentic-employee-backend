@@ -17,6 +17,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { EncryptionService } from '../common/services/encryption.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { FacebookConnectActivateDto } from './dto/facebook-connect-activate.dto';
+import { FacebookConnectAuthorizeDto } from './dto/facebook-connect-authorize.dto';
 import { FacebookConnectExchangeDto } from './dto/facebook-connect-exchange.dto';
 import {
   FacebookConnectAddPhoneDto,
@@ -26,6 +27,7 @@ import {
 } from './dto/facebook-connect-phone.dto';
 import { MetaGraphService } from './meta-graph.service';
 import { ExchangeResult, OnboardingService } from './onboarding.service';
+import { facebookSessionSteps, isEmbeddedSignupConsent } from './facebook-connect-session';
 
 interface SharedAsset {
   wabaId: string;
@@ -57,6 +59,35 @@ export class FacebookConnectController {
     private readonly onboarding: OnboardingService,
   ) {}
 
+  @Post('authorize')
+  @HttpCode(HttpStatus.OK)
+  async authorize(
+    @CurrentUser('businessId') businessId: string,
+    @Body() dto: FacebookConnectAuthorizeDto,
+  ): Promise<{ attemptId: string }> {
+    return this.onboarding.withActivationLock(businessId, async () => {
+      const existing = await this.prisma.onboardingAttempt.findFirst({
+        where: {
+          businessId, esVersion: 'flb',
+          exchangeSteps: { path: ['token_exchange', 'clientSessionId'], equals: dto.clientSessionId },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (existing) {
+        // The launch ID is an idempotency key, never authority to resurrect consent.
+        const current = await this.getConsent(businessId, existing.id);
+        if (!isEmbeddedSignupConsent(current.exchangeSteps)) {
+          throw new ConflictException('This Facebook signup session cannot be reused. Please reconnect.');
+        }
+        return { attemptId: current.id };
+      }
+      await this.onboarding.enforceOnboardingCap();
+      const { accessToken } = await this.meta.exchangeCodeForToken(dto.code);
+      const attempt = await this.saveConsent(businessId, accessToken, dto.clientSessionId);
+      return { attemptId: attempt.id };
+    });
+  }
+
   @Post('exchange')
   @HttpCode(HttpStatus.OK)
   async exchange(
@@ -67,19 +98,8 @@ export class FacebookConnectController {
       await this.onboarding.enforceOnboardingCap();
       const { accessToken } = await this.meta.exchangeCodeForToken(dto.code);
       // Save the consent before discovery: permission/network failures remain recoverable.
-      const attempt = await this.prisma.onboardingAttempt.create({
-        data: {
-          businessId,
-          esVersion: 'flb',
-          tokenEnc: this.encryption.encrypt(accessToken),
-          exchangeSteps: { token_exchange: { status: 'done', at: new Date().toISOString() } },
-        },
-    });
-    await this.prisma.onboardingAttempt.updateMany({
-      where: { businessId, completedAt: null, id: { not: attempt.id } },
-      data: { completedAt: new Date(), lastError: 'Superseded by a newer Facebook Connect authorization.' },
-    });
-    return { attemptId: attempt.id, assets: await this.discoverAssets(accessToken) };
+      const attempt = await this.saveConsent(businessId, accessToken);
+      return { attemptId: attempt.id, assets: await this.discoverAssets(accessToken) };
     });
   }
 
@@ -111,8 +131,13 @@ export class FacebookConnectController {
         requestedMode: mode,
         ...(changed ? {
           verifiedMode: null, platformType: null, isOnBizApp: null, pinHash: null,
-          lastError: null, esCompletedAt: new Date(),
-          exchangeSteps: { token_exchange: this.tokenExchangeStep(consent.exchangeSteps) },
+          lastError: null, esCompletedAt: consent.esCompletedAt ?? (isEmbeddedSignupConsent(consent.exchangeSteps) ? null : new Date()),
+          exchangeSteps: {
+            token_exchange: this.tokenExchangeStep(consent.exchangeSteps),
+            ...(facebookSessionSteps(consent.exchangeSteps).embedded_signup_completion ? {
+              embedded_signup_completion: { ...facebookSessionSteps(consent.exchangeSteps).embedded_signup_completion! },
+            } : {}),
+          },
         } : {}),
       };
       if (!activation) {
@@ -136,19 +161,20 @@ export class FacebookConnectController {
     @Query('attemptId') attemptId?: string,
   ): Promise<ExchangeResponse> {
     const consent = await this.getConsent(businessId, attemptId);
-    return { attemptId: consent.id, assets: await this.discoverAssets(this.encryption.decrypt(consent.tokenEnc!)) };
+    return { attemptId: consent.id, assets: await this.discoverAssets(this.encryption.decrypt(consent.tokenEnc!), isEmbeddedSignupConsent(consent.exchangeSteps)) };
   }
 
   @Get('status')
   async status(
     @CurrentUser('businessId') businessId: string,
-  ): Promise<{ hasIncomplete: boolean; attemptId: string | null }> {
+  ): Promise<{ hasIncomplete: boolean; attemptId: string | null; clientSessionId?: string }> {
     const consent = await this.prisma.onboardingAttempt.findFirst({
       where: { businessId, esVersion: 'flb', tokenEnc: { not: null } },
       orderBy: { createdAt: 'desc' },
     });
     if (consent?.lastError?.startsWith('Superseded by ')) return { hasIncomplete: false, attemptId: null };
-    return { hasIncomplete: !!consent && !consent.completedAt, attemptId: consent?.id ?? null };
+    const clientSessionId = facebookSessionSteps(consent?.exchangeSteps).token_exchange?.clientSessionId;
+    return { hasIncomplete: !!consent && !consent.completedAt, attemptId: consent?.id ?? null, ...(clientSessionId ? { clientSessionId } : {}) };
   }
 
   @Post('phone-numbers')
@@ -159,7 +185,7 @@ export class FacebookConnectController {
   ): Promise<{ id: string }> {
     const consent = await this.getConsent(businessId, dto.attemptId);
     const accessToken = this.encryption.decrypt(consent.tokenEnc!);
-    await this.authorizeWaba(businessId, dto.wabaId, accessToken);
+    await this.authorizeWaba(businessId, dto.wabaId, accessToken, isEmbeddedSignupConsent(consent.exchangeSteps));
     return this.meta.addPhoneNumber(dto.wabaId, {
       countryCode: dto.countryCode, phoneNumber: dto.phoneNumber, displayName: dto.displayName.trim(),
     }, accessToken);
@@ -202,8 +228,8 @@ export class FacebookConnectController {
     return latest;
   }
 
-  private async authorizeWaba(businessId: string, wabaId: string, accessToken: string): Promise<void> {
-    const wabas = await this.meta.getSharedWhatsappAccounts(accessToken);
+  private async authorizeWaba(businessId: string, wabaId: string, accessToken: string, embeddedSignup = false): Promise<void> {
+    const wabas = embeddedSignup ? await this.meta.getEmbeddedSignupWhatsappAccounts(accessToken) : await this.meta.getSharedWhatsappAccounts(accessToken);
     if (!wabas.some((waba) => waba.wabaId === wabaId)) {
       throw new BadRequestException('This WhatsApp account is not available in the selected Facebook authorization.');
     }
@@ -218,7 +244,7 @@ export class FacebookConnectController {
   private async authorizePhone(businessId: string, dto: FacebookConnectPhoneDto) {
     const consent = await this.getConsent(businessId, dto.attemptId);
     const accessToken = this.encryption.decrypt(consent.tokenEnc!);
-    await this.authorizeWaba(businessId, dto.wabaId, accessToken);
+    await this.authorizeWaba(businessId, dto.wabaId, accessToken, isEmbeddedSignupConsent(consent.exchangeSteps));
     const phones = await this.meta.getPhoneNumbersForWaba(dto.wabaId, accessToken);
     if (!phones.some((phone) => phone.id === dto.phoneNumberId)) {
       throw new BadRequestException('This phone number does not belong to the selected WhatsApp account. Please refresh the list.');
@@ -239,8 +265,28 @@ export class FacebookConnectController {
     return steps?.token_exchange ?? { status: 'done', at: new Date().toISOString() };
   }
 
-  private async discoverAssets(accessToken: string): Promise<SharedAsset[]> {
-    const wabas = await this.meta.getSharedWhatsappAccounts(accessToken);
+  private async saveConsent(businessId: string, accessToken: string, clientSessionId?: string) {
+    const tokenEnc = this.encryption.encrypt(accessToken);
+    return this.prisma.$transaction(async tx => {
+      const attempt = await tx.onboardingAttempt.create({
+        data: {
+          businessId, esVersion: 'flb', tokenEnc,
+          exchangeSteps: { token_exchange: {
+            status: 'done', at: new Date().toISOString(),
+            ...(clientSessionId ? { source: 'embedded_signup_v4', clientSessionId } : {}),
+          } },
+        },
+      });
+      await tx.onboardingAttempt.updateMany({
+        where: { businessId, completedAt: null, id: { not: attempt.id } },
+        data: { completedAt: new Date(), lastError: 'Superseded by a newer Facebook Connect authorization.' },
+      });
+      return attempt;
+    });
+  }
+
+  private async discoverAssets(accessToken: string, embeddedSignup = false): Promise<SharedAsset[]> {
+    const wabas = embeddedSignup ? await this.meta.getEmbeddedSignupWhatsappAccounts(accessToken) : await this.meta.getSharedWhatsappAccounts(accessToken);
     const assets: SharedAsset[] = [];
     for (const waba of wabas) {
       const phones = await this.meta.getPhoneNumbersForWaba(waba.wabaId, accessToken);
