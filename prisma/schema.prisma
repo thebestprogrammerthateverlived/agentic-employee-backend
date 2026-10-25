@@ -1444,3 +1444,18 @@ model WhatsappRecipientState {
 
   @@id([phoneNumberId, recipientPhone])
 }
+
+// Minimal manual-review receipt; never stores raw Facebook subject or customer content.
+model MetaDataRequest {
+  id               String    @id @default(cuid())
+  subjectDigest    String
+  requestDigest    String
+  requestType      String
+  confirmationCode String    @unique
+  status           String    @default("MANUAL_REVIEW")
+  requestedAt      DateTime  @default(now())
+  completedAt      DateTime?
+
+  @@unique([requestDigest, requestType])
+  @@index([subjectDigest])
+}

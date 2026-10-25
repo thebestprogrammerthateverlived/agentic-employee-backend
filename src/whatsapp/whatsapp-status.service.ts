@@ -1,5 +1,5 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { EncryptionService } from '../common/services/encryption.service';
 import { OnboardingStateMachineService } from '../common/services/onboarding-state-machine.service';
@@ -120,18 +120,11 @@ export class WhatsappStatusService {
         status: info.status ?? null,
         throughput_level: info.throughput?.level ?? null,
       };
-      await this.redis.set(
-        cacheKey,
-        JSON.stringify(flat),
-        'EX',
-        META_INFO_CACHE_TTL_S,
-      );
+      await this.redis.set(cacheKey, JSON.stringify(flat), 'EX', META_INFO_CACHE_TTL_S);
       return this.toPayload(flat, lastWebhookAt, displayBiz, false);
     } catch (err) {
       this.logger.warn(
-        `Meta phone-number fetch failed for business=${businessId}: ${
-          (err as Error).message
-        }`,
+        `Meta phone-number fetch failed for business=${businessId}: ${(err as Error).message}`,
       );
       return {
         connected: true,
@@ -154,65 +147,84 @@ export class WhatsappStatusService {
   // so the seller can re-onboard. The unsubscribe failure is logged.
   // ---------------------------------------------------------------------------
   async disconnect(businessId: string): Promise<{ success: true }> {
-    const creds = await this.credResolver.getCredentialsForBusiness(businessId);
-
-    if (!creds) {
-      const bizExists = await this.prisma.business.findUnique({
+    const lockKey = `whatsapp:facebook-activation:${businessId}`;
+    const claim = randomUUID();
+    if (!(await this.redis.set(lockKey, claim, 'EX', 300, 'NX'))) {
+      throw new ConflictException('A WhatsApp connection is being changed. Please wait and retry.');
+    }
+    try {
+      // A broken old credential must not prevent local disabling.
+      const creds = await this.credResolver.getCredentialsForBusiness(businessId).catch(() => null);
+      const business = await this.prisma.business.findUnique({
         where: { id: businessId },
         select: { id: true },
       });
-      if (!bizExists) throw new NotFoundException('Business not found');
-    }
+      if (!business) throw new NotFoundException('Business not found');
 
-    if (creds) {
-      const isCoexistence = creds.connectionMode === 'COEXISTENCE';
-      if (!isCoexistence) {
-        const token = creds.token;
-        await this.meta.unsubscribeApp({
-          wabaId: creds.wabaId,
-          accessToken: token,
-        });
+      // Determine the correct onboarding fallback state before clearing creds.
+      const disconnectTarget = await this.stateMachine.transitionOnDisconnect(businessId);
+
+      // Dual-write: clear legacy Business columns AND delete new-schema rows.
+      await this.prisma.$transaction([
+        this.prisma.business.update({
+          where: { id: businessId },
+          data: {
+            whatsappPhoneNumberId: null,
+            whatsappTokenEnc: null,
+            whatsappWabaId: null,
+            whatsappBusinessId: null,
+            whatsappDisplayPhone: null,
+            whatsappDisplayName: null,
+            whatsappMetaPinHash: null,
+            whatsappConnectedAt: null,
+            whatsappConnectionMode: null,
+            isLive: false,
+            onboardingStatus: disconnectTarget,
+          },
+        }),
+        this.prisma.onboardingAttempt.updateMany({
+          where: { businessId },
+          data: {
+            tokenEnc: null,
+            pinHash: null,
+            completedAt: new Date(),
+            lastError: 'Authorization disconnected; restart signup',
+          },
+        }),
+        this.prisma.phoneNumber.deleteMany({
+          where: {
+            whatsappAccount: { businessId },
+          },
+        }),
+        this.prisma.whatsappAccount.deleteMany({
+          where: { businessId },
+        }),
+      ]);
+
+      await Promise.all([
+        this.redis.del(this.metaCacheKey(businessId)),
+        this.redis.del(this.lastWebhookKey(businessId)),
+      ]);
+
+      // Local credentials are already gone, even if the provider rejects unsubscribe.
+      if (creds && creds.connectionMode !== 'COEXISTENCE') {
+        try {
+          await this.meta.unsubscribeApp({ wabaId: creds.wabaId, accessToken: creds.token });
+        } catch {
+          this.logger.warn('Meta unsubscribe failed after local disconnect');
+        }
       }
+      return { success: true };
+    } finally {
+      await this.redis
+        .eval(
+          "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+          1,
+          lockKey,
+          claim,
+        )
+        .catch(() => undefined);
     }
-
-    // Determine the correct onboarding fallback state before clearing creds.
-    const disconnectTarget =
-      await this.stateMachine.transitionOnDisconnect(businessId);
-
-    // Dual-write: clear legacy Business columns AND delete new-schema rows.
-    await this.prisma.$transaction([
-      this.prisma.business.update({
-        where: { id: businessId },
-        data: {
-          whatsappPhoneNumberId: null,
-          whatsappTokenEnc: null,
-          whatsappWabaId: null,
-          whatsappBusinessId: null,
-          whatsappDisplayPhone: null,
-          whatsappDisplayName: null,
-          whatsappMetaPinHash: null,
-          whatsappConnectedAt: null,
-          whatsappConnectionMode: null,
-          isLive: false,
-          onboardingStatus: disconnectTarget,
-        },
-      }),
-      this.prisma.phoneNumber.deleteMany({
-        where: {
-          whatsappAccount: { businessId },
-        },
-      }),
-      this.prisma.whatsappAccount.deleteMany({
-        where: { businessId },
-      }),
-    ]);
-
-    await Promise.all([
-      this.redis.del(this.metaCacheKey(businessId)),
-      this.redis.del(this.lastWebhookKey(businessId)),
-    ]);
-
-    return { success: true };
   }
 
   /**

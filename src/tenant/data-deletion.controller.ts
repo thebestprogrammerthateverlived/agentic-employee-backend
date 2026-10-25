@@ -1,27 +1,9 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  Post,
-} from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post } from '@nestjs/common';
 
 import { DataDeletionService } from './data-deletion.service';
 import { RequestDataDeletionDto } from './dto/request-data-deletion.dto';
 
-/**
- * Meta/Facebook data deletion callback endpoint.
- *
- * To configure in Meta App Dashboard:
- * 1. Go to Settings > Basic
- * 2. Add "Data Deletion Request URL": https://your-domain.com/data-deletion/callback
- * 3. Meta will POST to this endpoint when users request deletion from their
- *    Facebook account settings
- *
- * This endpoint is PUBLIC (no auth) because Meta is the caller.
- */
+/** Signed receipts; public deletion instructions remain the selected dashboard flow. */
 @Controller('data-deletion')
 export class DataDeletionController {
   constructor(private readonly dataDeletion: DataDeletionService) {}
@@ -40,12 +22,14 @@ export class DataDeletionController {
     return this.dataDeletion.requestDeletion(dto.signed_request);
   }
 
-  /**
-   * Public status check endpoint.
-   *
-   * Users can visit this page to see the status of their deletion request.
-   * The frontend will render a simple status page at /data-deletion-status/:code
-   */
+  /** A verified Meta signature is not a verified business association. */
+  @Post('deauthorize')
+  @HttpCode(HttpStatus.OK)
+  deauthorize(@Body() dto: RequestDataDeletionDto) {
+    return this.dataDeletion.requestDeletion(dto.signed_request, 'DEAUTHORIZATION');
+  }
+
+  /** Public status contains no tenant or Facebook identity. */
   @Get('status/:confirmationCode')
   @HttpCode(HttpStatus.OK)
   async checkStatus(@Param('confirmationCode') confirmationCode: string) {

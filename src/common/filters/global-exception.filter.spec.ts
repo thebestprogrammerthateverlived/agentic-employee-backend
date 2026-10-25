@@ -26,16 +26,11 @@ function runFilter(filter: GlobalExceptionFilter, exception: unknown) {
 }
 
 describe("GlobalExceptionFilter", () => {
-  beforeEach(() =>
-    jest.spyOn(Logger.prototype, "error").mockImplementation(() => {}),
-  );
+  beforeEach(() => jest.spyOn(Logger.prototype, "error").mockImplementation(() => {}));
   afterEach(() => jest.restoreAllMocks());
   it("hides HttpException response details in production 5xx and still logs diagnostics", () => {
     const filter = new GlobalExceptionFilter(true);
-    const errorLogger = jest.spyOn(
-      (filter as unknown as { logger: Logger }).logger,
-      "error",
-    );
+    const errorLogger = jest.spyOn((filter as unknown as { logger: Logger }).logger, "error");
     const exception = new HttpException(
       {
         statusCode: 503,
@@ -54,10 +49,7 @@ describe("GlobalExceptionFilter", () => {
       statusCode: 503,
       message: "Internal server error",
     });
-    expect(errorLogger).toHaveBeenCalledWith(
-      "POST /private-operation -> 503",
-      exception.stack,
-    );
+    expect(errorLogger).toHaveBeenCalledWith("POST /private-operation -> 503", exception.stack);
   });
 
   it("preserves structured 4xx validation and authorization responses in production", () => {
@@ -86,5 +78,31 @@ describe("GlobalExceptionFilter", () => {
 
     expect(reply.status).toHaveBeenCalledWith(502);
     expect(reply.send).toHaveBeenCalledWith(response);
+  });
+});
+
+describe("Fastify parser errors", () => {
+  beforeEach(() => jest.spyOn(Logger.prototype, "error").mockImplementation(() => {}));
+  afterEach(() => jest.restoreAllMocks());
+  it.each([
+    ["FST_ERR_CTP_BODY_TOO_LARGE", 413],
+    ["FST_ERR_CTP_INVALID_MEDIA_TYPE", 415],
+    ["FST_ERR_CTP_INVALID_CONTENT_LENGTH", 400],
+    ["FST_ERR_CTP_INVALID_JSON_BODY", 400],
+  ])("maps only recognized parser status pairs: %s", (code, statusCode) => {
+    const reply = runFilter(
+      new GlobalExceptionFilter(true),
+      Object.assign(new Error("private payload"), { code, statusCode }),
+    );
+    expect(reply.status).toHaveBeenCalledWith(statusCode);
+    expect(JSON.stringify((reply.send as jest.Mock).mock.calls)).not.toContain("private payload");
+  });
+  it.each([
+    { statusCode: 400 },
+    { code: "ARBITRARY", statusCode: 413 },
+    { code: "FST_ERR_CTP_BODY_TOO_LARGE", statusCode: 401 },
+  ])("keeps unrecognized errors as 500", (exception) => {
+    const reply = runFilter(new GlobalExceptionFilter(true), exception);
+    expect(reply.status).toHaveBeenCalledWith(500);
   });
 });

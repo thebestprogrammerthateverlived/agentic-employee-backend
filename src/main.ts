@@ -10,6 +10,7 @@ import fastifyHelmet from '@fastify/helmet';
 import fastifyCookie from '@fastify/cookie';
 import rawBody from 'fastify-raw-body';
 
+import { registerMetaFormParser } from './common/meta-form-parser';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { EnvConfig } from './common/config/env.config';
@@ -109,6 +110,8 @@ async function bootstrap(): Promise<void> {
       done(e, undefined);
     }
   });
+
+  registerMetaFormParser(app.getHttpAdapter().getInstance());
 
   const config = app.get(ConfigService<EnvConfig, true>);
 
