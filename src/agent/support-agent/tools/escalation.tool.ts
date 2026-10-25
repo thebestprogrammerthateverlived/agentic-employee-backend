@@ -186,20 +186,20 @@ export function createEscalateToSupportTool(
   );
 }
 
-/**
- * Heuristic: does this owner reply look like 'I want a human'?
- * Used by the followup handler so a follow-up 'no'/'human' doesn't require
- * another full LLM turn.
- */
+/** Clear requests for a person, rather than mentions of the platform's AI agent. */
+export function isExplicitHumanRequest(text: string): boolean {
+  const t = text.trim().toLowerCase().replace(/^please[\s,]+/, '');
+  return (
+    /^\/?(?:human(?: support)?|person|operator)(?: please)?[.!?]*$/.test(t) ||
+    /^(?:(?:(?:can|could|may) i|let me|i (?:want|need|would like) to)\s+)?(?:talk|speak|chat)\s+(?:to|with)\s+(?:(?:a|an|the)\s+)?(?:human|real person|person|operator|support team|someone)\b/.test(t) ||
+    /^(?:i (?:want|need|would like|prefer)|connect me (?:to|with)|put me (?:through to|in touch with)|escalate(?: this)? to)\s+(?:(?:a|an|the)\s+)?(?:human|real person|person|operator|support team)\b/.test(t)
+  );
+}
+
+/** A negative answer only means escalation after the support agent offered it. */
 export function isHumanRequestReply(text: string): boolean {
   const t = text.trim().toLowerCase();
-  if (!t) return false;
-  if (t === 'no' || t === 'n') return true;
-  // Common short replies asking for a person.
-  return (
-    /\b(human|person|operator|support|agent|talk to (a|someone))\b/.test(t) ||
-    /\b(call|escalate|complaint|manager)\b/.test(t)
-  );
+  return /^(?:no(?: thanks| thank you)?|n)[.!?]*$/.test(t) || isExplicitHumanRequest(text);
 }
 
 /**

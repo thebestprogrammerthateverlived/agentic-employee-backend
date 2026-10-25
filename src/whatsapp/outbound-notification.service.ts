@@ -4,6 +4,7 @@ import { PrismaService } from '../common/services/prisma.service';
 import { ConversationWindowService } from './conversation-window.service';
 import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
 import { SenderContext, WhatsappSenderService } from './whatsapp-sender.service';
+import { TemplatesService } from './templates/templates.service';
 
 /**
  * Transactional customer events that may be delivered AFTER the 24h
@@ -26,6 +27,7 @@ interface EventTemplateMapping {
 
 export interface SendCustomerTransactionalParams {
   businessId: string;
+  conversationId: string;
   /** Pre-resolved sender context (avoids a second credential fetch). */
   ctx?: SenderContext;
   customerPhone: string;
@@ -60,6 +62,7 @@ export class OutboundNotificationService {
     private readonly prisma: PrismaService,
     private readonly window: ConversationWindowService,
     private readonly credResolver: WhatsappCredentialResolver,
+    private readonly templates: TemplatesService,
   ) {}
 
   async sendCustomerTransactional(
@@ -67,15 +70,21 @@ export class OutboundNotificationService {
   ): Promise<SendOutcome> {
     const { businessId, customerPhone, event, freeFormText, templateParams } =
       params;
-    const ctx = params.ctx ?? (await this.sender.getTenantContext(businessId));
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: params.conversationId, businessId, customerPhone, channel: 'WHATSAPP' },
+      select: { phoneNumberId: true },
+    });
+    if (!conversation?.phoneNumberId) return { sent: 'skipped', reason: 'disabled' };
+    const ctx = params.ctx?.phoneNumberId === conversation.phoneNumberId
+      ? params.ctx : await this.sender.getTenantContextForNumber(conversation.phoneNumberId, businessId);
 
     // Inside the window → normal free-form text.
-    if (await this.window.isOpen(businessId, customerPhone)) {
+    if (await this.window.isOpen(ctx.phoneNumberId, customerPhone)) {
       const res = await this.sender.sendMessageRateLimited(
         ctx.phoneNumberId,
         customerPhone,
         { type: 'text', body: freeFormText },
-        { ctx, businessId },
+        { ctx, businessId, purpose: 'proactive' },
       );
       return { sent: 'free_form', messageId: messageIdOf(res) };
     }
@@ -123,6 +132,14 @@ export class OutboundNotificationService {
       templateLang = resolved.config.language;
     }
 
+    // Use the existing tenant template cache (60 seconds, invalidated by template
+    // webhooks). A configured name alone is not evidence of Meta approval.
+    const available = await this.templates.listTemplates(businessId);
+    if (!available.data.some((template) => template.name === mapping.templateName &&
+      template.language === templateLang && template.status === 'APPROVED')) {
+      return { sent: 'skipped', reason: 'no_template' };
+    }
+
     const res = await this.sender.sendMessageRateLimited(
       ctx.phoneNumberId,
       customerPhone,
@@ -132,7 +149,7 @@ export class OutboundNotificationService {
         language: templateLang,
         components,
       },
-      { ctx, businessId },
+      { ctx, businessId, purpose: 'proactive' },
     );
     this.logger.log(
       `[outside-window] ${event} → ${customerPhone} sent via template "${mapping.templateName}"`,

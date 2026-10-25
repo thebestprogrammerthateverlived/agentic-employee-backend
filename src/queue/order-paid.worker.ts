@@ -32,6 +32,7 @@ type OrderItemForNotify = {
 type OrderForNotify = {
   id: string;
   businessId: string;
+  conversationId: string;
   customerPhone: string;
   customerName: string | null;
   deliveryAddress: string | null;
@@ -166,6 +167,7 @@ export class OrderPaidWorker implements OnModuleInit, OnModuleDestroy {
     // ({{1}} order #, {{2}} total) when it's closed (or skips if not opted in).
     await this.outboundNotifications.sendCustomerTransactional({
       businessId: order.businessId,
+      conversationId: order.conversationId,
       customerPhone: order.customerPhone,
       event: 'ORDER_PAID',
       freeFormText: body,

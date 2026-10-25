@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { SupportAgentGraphService } from './support-agent-graph.service';
-import { isHumanRequestReply } from './tools/escalation.tool';
+import { isExplicitHumanRequest, isHumanRequestReply } from './tools/escalation.tool';
 
 export interface ConversationTurn {
   role: 'user' | 'assistant' | 'system';
@@ -46,6 +46,24 @@ export class SupportAgentService {
     private readonly graph: SupportAgentGraphService,
   ) { }
 
+  /** Lets the control router handle human requests before stock/topic routing. */
+  async tryHandleHumanEscalation(
+    businessId: string,
+    message: string,
+    opts: { allowNegativeReply?: boolean } = {},
+  ): Promise<string | null> {
+    const state = (await this.loadState(businessId)) ?? {
+      recentTurns: [],
+      awaitingHumanConfirm: false,
+    };
+    return this.humanEscalationReply(
+      businessId,
+      message,
+      state,
+      opts.allowNegativeReply ?? true,
+    );
+  }
+
   async handleControlMessage(
     businessId: string,
     message: string,
@@ -59,26 +77,8 @@ export class SupportAgentService {
       awaitingHumanConfirm: false,
     };
 
-    // Fast-path: previous reply offered escalation, the owner replied "no"/"human"/etc.
-    if (state.awaitingHumanConfirm && isHumanRequestReply(message)) {
-      const result = await this.graph.directEscalate(
-        businessId,
-        'owner asked for human after agent response',
-        state.recentTurns,
-      );
-      let reply: string;
-      if (result.escalated) {
-        reply = "Done — our support team will reach out within 24 hours. You can also email customercare@agentic-employee.org directly.";
-      } else if (result.reason === 'cap-exceeded') {
-        reply =
-          "You've already opened the daily limit of support escalations (3). Our team is on the previous ones — please email customercare@agentic-employee.org if it's urgent.";
-      } else {
-        reply =
-          "I couldn't reach our support team automatically. Please email customercare@agentic-employee.org directly.";
-      }
-      await this.recordTurns(businessId, state, message, reply, false);
-      return reply;
-    }
+    const escalationReply = await this.humanEscalationReply(businessId, message, state, true);
+    if (escalationReply !== null) return escalationReply;
 
     const biz = await this.prisma.business.findUniqueOrThrow({
       where: { id: businessId },
@@ -105,6 +105,36 @@ export class SupportAgentService {
     );
 
     return result.reply;
+  }
+
+  private async humanEscalationReply(
+    businessId: string,
+    message: string,
+    state: SupportSessionState,
+    allowNegativeReply: boolean,
+  ): Promise<string | null> {
+    const explicit = isExplicitHumanRequest(message);
+    if (!explicit && !(allowNegativeReply && state.awaitingHumanConfirm && isHumanRequestReply(message))) {
+      return null;
+    }
+
+    const result = await this.graph.directEscalate(
+      businessId,
+      explicit ? 'owner explicitly asked for human support' : 'owner asked for human after agent response',
+      state.recentTurns,
+    );
+    let reply: string;
+    if (result.escalated) {
+      reply = "Done — our support team will reach out within 24 hours. You can also email customercare@agentic-employee.org directly.";
+    } else if (result.reason === 'cap-exceeded') {
+      reply =
+        "You've already opened the daily limit of support escalations (3). Our team is on the previous ones — please email customercare@agentic-employee.org if it's urgent.";
+    } else {
+      reply =
+        "I couldn't reach our support team automatically. Please email customercare@agentic-employee.org directly.";
+    }
+    await this.recordTurns(businessId, state, message, reply, false);
+    return reply;
   }
 
   // ---------------------------------------------------------------------------

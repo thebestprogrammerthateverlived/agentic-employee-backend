@@ -125,6 +125,15 @@ export class SupportAgentGraphService {
   async run(input: SupportAgentRunInput): Promise<SupportAgentRunOutput> {
     const topic = await this.classifyTopic(input.message);
 
+    if (topic === 'OUT_OF_SCOPE') {
+      return {
+        reply: 'I can help with AgentEmployee accounts, inventory, orders, payments, and customer records. What do you need help with?',
+        topic,
+        toolCallsMade: 0,
+        escalated: false,
+      };
+    }
+
     // Retrieve in parallel.
     const [faqMatches, docChunks] = await Promise.all([
       Promise.resolve(this.faq.search(input.message, 3)),

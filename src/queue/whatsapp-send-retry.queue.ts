@@ -4,16 +4,19 @@ import Redis from 'ioredis';
 
 import { BULLMQ_CONNECTION } from './constants';
 import type { OutboundMessage } from '../whatsapp/types/webhook-payload.types';
+import type { WhatsappSendPurpose } from '../whatsapp/whatsapp-recipient-policy.types';
 
 export const WA_SEND_RETRY_QUEUE_NAME = 'whatsapp.send.retry';
 
 export interface WhatsappSendRetryPayload {
+  phoneNumberId: string;
   // Used to re-resolve credentials at send time — DON'T cache the token here.
   businessId?: string;
   // When set, use control context instead of tenant context.
   useControl?: boolean;
   customerPhone: string;
   message: OutboundMessage;
+  purpose?: WhatsappSendPurpose;
 }
 
 @Injectable()

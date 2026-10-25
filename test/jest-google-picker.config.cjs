@@ -6,6 +6,7 @@ module.exports = {
   ...require("../jest.config.cjs"),
   rootDir,
   cacheDirectory: path.join(rootDir, "node_modules/.cache/jest-google-picker"),
+  testRegex: [],
   testMatch: [
     "<rootDir>/src/google/**/*.spec.ts",
     "<rootDir>/src/inventory/google-oauth.service.spec.ts",

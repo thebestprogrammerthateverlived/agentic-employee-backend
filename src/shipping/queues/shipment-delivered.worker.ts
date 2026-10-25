@@ -74,6 +74,7 @@ export class ShipmentDeliveredWorker implements OnModuleInit, OnModuleDestroy {
         order: {
           select: {
             id: true,
+            conversationId: true,
             customerPhone: true,
             customerName: true,
           },
@@ -98,6 +99,7 @@ export class ShipmentDeliveredWorker implements OnModuleInit, OnModuleDestroy {
         // approved SHIPMENT_DELIVERED template ({{1}} order #) outside.
         await this.outboundNotifications.sendCustomerTransactional({
           businessId: shipment.businessId,
+          conversationId: shipment.order!.conversationId,
           customerPhone,
           event: 'SHIPMENT_DELIVERED',
           freeFormText:

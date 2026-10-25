@@ -19,6 +19,8 @@ export interface WebhookEventRecord {
   eventType: string;
   signatureValid: boolean;
   summary: string;
+  /** Whitelisted account-enforcement identifiers only; never raw messages or tokens. */
+  details?: { wabaId?: string; event: string; violationType?: string };
 }
 
 /**

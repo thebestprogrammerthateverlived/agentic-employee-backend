@@ -19,6 +19,7 @@
     "prisma:studio": "prisma studio",
     "db:init": "node scripts/db-init.mjs",
     "test": "jest",
+    "test:whatsapp-policy": "jest --config test/jest-whatsapp-policy.config.cjs --runInBand",
     "test:e2e": "jest --config test/jest-e2e.json",
     "audit:deps": "node ../scripts/audit-deps.mjs",
     "setup:env": "node scripts/setup-dev-env.mjs",

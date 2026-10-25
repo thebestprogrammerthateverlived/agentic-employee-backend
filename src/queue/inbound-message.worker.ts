@@ -7,6 +7,7 @@ import { RedisService } from '../common/services/redis.service';
 import { PrismaService } from '../common/services/prisma.service';
 import { ControlRouterService } from '../whatsapp/control-router.service';
 import { ConversationWindowService } from '../whatsapp/conversation-window.service';
+import { WhatsappRecipientPolicyService } from '../whatsapp/whatsapp-recipient-policy.service';
 import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
 import { AgentOrchestratorService } from '../agent/agent-orchestrator.service';
 import {
@@ -56,6 +57,7 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
     private readonly orderCheckout: OrderCheckoutQueue,
     // Marks the 24h customer-service window open on every inbound (WhatsappModule).
     private readonly window: ConversationWindowService,
+    private readonly recipientPolicy: WhatsappRecipientPolicyService,
   ) {}
 
   onModuleInit(): void {
@@ -119,16 +121,15 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    // A customer just messaged → (re)open the 24h customer-service window. This
-    // is what lets outside-window transactional sends know to fall back to a
-    // template (see OutboundNotificationService). Any inbound type counts.
-    await this.window.markOpen(businessId, customerPhone);
-
     // Stage 4: resolve sender context per-number when phoneNumberId is available,
     // else fall back to the business primary (pre-Stage-4 jobs in flight).
-    const ctx = phoneNumberId
-      ? await this.sender.getTenantContextForNumber(phoneNumberId)
-      : await this.sender.getTenantContext(businessId);
+    if (!phoneNumberId) return;
+    const ctx = await this.sender.getTenantContextForNumber(phoneNumberId, businessId);
+
+    // Only the signed webhook records actual inbound time. Retrying an old job
+    // must neither reopen the window nor run the agent after opt-out.
+    const recipientState = await this.recipientPolicy.getState(ctx.phoneNumberId, customerPhone);
+    if (recipientState?.optedOutAt || !(await this.window.isOpen(ctx.phoneNumberId, customerPhone))) return;
 
     // Native cart checkout (order webhook) — ack instantly (ack-first), then drive
     // the checkout in the background (OrderCheckoutWorker: JIT catalog pull →
@@ -307,6 +308,9 @@ export class InboundMessageWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   private async processControlMessage(data: InboundJobPayload): Promise<void> {
+    if (!data.phoneNumberId || !data.ownerPhone) return;
+    const state = await this.recipientPolicy.getState(data.phoneNumberId, data.ownerPhone);
+    if (state?.optedOutAt || !(await this.window.isOpen(data.phoneNumberId, data.ownerPhone))) return;
     await this.controlRouter.route(data);
   }
 }

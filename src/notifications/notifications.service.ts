@@ -4,7 +4,10 @@ import { NotificationType as PrismaNotificationType } from '../generated/prisma/
 import { PrismaService } from '../common/services/prisma.service';
 import { EmailChannel } from './channels/email.channel';
 import { WhatsappChannel } from './channels/whatsapp.channel';
-import type { NotificationChannelAdapter } from './channels/notification-channel.interface';
+import type {
+  ChannelSendResult,
+  NotificationChannelAdapter,
+} from './channels/notification-channel.interface';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   NotificationChannel,
@@ -176,6 +179,12 @@ interface PersistedNotification {
   status: 'PENDING' | 'SENT' | 'FAILED';
 }
 
+interface NotificationDelivery {
+  notification?: PersistedNotification;
+  ok: boolean;
+  error?: string;
+}
+
 /**
  * Centralised owner-alert delivery. Channels are pluggable (Email + WhatsApp
  * for MVP). Each call to send() persists one row per channel actually delivered
@@ -219,28 +228,64 @@ export class NotificationsService {
       ...(payload as Record<string, unknown>),
     } as AnyPayload;
 
-    const channels = channel
-      ? [channel]
-      : this.resolveChannels(business.notificationPrefs, type);
+    const preferredChannels = this.resolveChannels(business.notificationPrefs, type);
+    const whatsappDisabled =
+      channel === NotificationChannel.WHATSAPP &&
+      !preferredChannels.includes(NotificationChannel.WHATSAPP);
+    const channels = whatsappDisabled
+      ? preferredChannels.filter((ch) => ch === NotificationChannel.EMAIL)
+      : channel ? [channel] : preferredChannels;
 
     const results: PersistedNotification[] = [];
+    const contact = { ownerEmail: business.ownerEmail, ownerPhone: business.ownerPhone };
+    if (whatsappDisabled) {
+      // Preserve the event on the merchant dashboard without overriding an
+      // explicitly disabled WhatsApp channel or all-off event preference.
+      try {
+        const rendered = this.render(type, NotificationChannel.WHATSAPP, enriched);
+        results.push(await this.prisma.notification.create({
+          data: {
+            businessId,
+            type: type as unknown as PrismaNotificationType,
+            channel: NotificationChannel.WHATSAPP,
+            status: 'FAILED',
+            subject: rendered.subject,
+            body: rendered.body,
+            payload: enriched as object,
+            error: 'preference-disabled',
+          },
+          select: { id: true, channel: true, status: true },
+        }) as PersistedNotification);
+      } catch (err) {
+        this.logger.error(
+          `[notifications] persist skipped WhatsApp type=${type}: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    let fallbackToEmail = false;
     for (const ch of channels) {
       try {
-        results.push(
-          await this.sendOnChannel(
-            businessId,
-            type,
-            ch,
-            enriched,
-            {
-              ownerEmail: business.ownerEmail,
-              ownerPhone: business.ownerPhone,
-            },
-          ),
-        );
+        const delivery = await this.sendOnChannel(businessId, type, ch, enriched, contact);
+        if (delivery.notification) results.push(delivery.notification);
+        if (ch === NotificationChannel.WHATSAPP && !delivery.ok) {
+          fallbackToEmail = true;
+        }
       } catch (err) {
         this.logger.error(
           `[notifications] persist/send failure type=${type} channel=${ch}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (fallbackToEmail && !channels.includes(NotificationChannel.EMAIL)) {
+      try {
+        const delivery = await this.sendOnChannel(
+          businessId, type, NotificationChannel.EMAIL, enriched, contact,
+        );
+        if (delivery.notification) results.push(delivery.notification);
+      } catch (err) {
+        this.logger.error(
+          `[notifications] email fallback failure type=${type}: ${(err as Error).message}`,
         );
       }
     }
@@ -258,7 +303,7 @@ export class NotificationsService {
           (c): c is NotificationChannel =>
             c === NotificationChannel.EMAIL || c === NotificationChannel.WHATSAPP,
         );
-        return filtered;
+        return [...new Set(filtered)];
       }
     }
     return DEFAULT_NOTIFICATION_PREFS[type] ?? [];
@@ -270,7 +315,7 @@ export class NotificationsService {
     channel: NotificationChannel,
     payload: AnyPayload,
     contact: { ownerEmail?: string | null; ownerPhone?: string | null },
-  ): Promise<PersistedNotification> {
+  ): Promise<NotificationDelivery> {
     const rendered = this.render(type, channel, payload);
     const adapter = this.adapterFor(channel);
 
@@ -282,47 +327,41 @@ export class NotificationsService {
     const recipient =
       channel === NotificationChannel.EMAIL ? contact.ownerEmail : contact.ownerPhone;
 
-    if (!recipient) {
-      const row = await this.prisma.notification.create({
+    const result: ChannelSendResult = recipient
+      ? await adapter.send({
+          businessId,
+          to: recipient,
+          subject: rendered.subject,
+          body: rendered.body,
+        })
+      : { ok: false, error: 'recipient-missing' };
+
+    // Delivery and persistence have separate outcomes: losing the dashboard
+    // write must not hide a failed WhatsApp send from the email fallback.
+    let notification: PersistedNotification | undefined;
+    try {
+      notification = await this.prisma.notification.create({
         data: {
           businessId,
           type: dbType,
           channel,
-          status: 'FAILED',
+          status: result.ok ? 'SENT' : 'FAILED',
           subject: rendered.subject,
           body: rendered.body,
           payload: persistPayload,
-          error: 'recipient-missing',
+          recipientHint: recipient ? this.hint(channel, recipient) : undefined,
+          providerMessageId: result.providerMessageId,
+          error: result.error,
+          sentAt: result.ok ? new Date() : null,
         },
         select: { id: true, channel: true, status: true },
-      });
-      return row as PersistedNotification;
+      }) as PersistedNotification;
+    } catch (err) {
+      this.logger.error(
+        `[notifications] persist delivery failure type=${type} channel=${channel}: ${(err as Error).message}`,
+      );
     }
-
-    const result = await adapter.send({
-      businessId,
-      to: recipient,
-      subject: rendered.subject,
-      body: rendered.body,
-    });
-
-    const row = await this.prisma.notification.create({
-      data: {
-        businessId,
-        type: dbType,
-        channel,
-        status: result.ok ? 'SENT' : 'FAILED',
-        subject: rendered.subject,
-        body: rendered.body,
-        payload: persistPayload,
-        recipientHint: this.hint(channel, recipient),
-        providerMessageId: result.providerMessageId,
-        error: result.error,
-        sentAt: result.ok ? new Date() : null,
-      },
-      select: { id: true, channel: true, status: true },
-    });
-    return row as PersistedNotification;
+    return { notification, ok: result.ok, error: result.error };
   }
 
   private adapterFor(channel: NotificationChannel): NotificationChannelAdapter {

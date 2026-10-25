@@ -20,6 +20,8 @@ import {
   WhatsappRateLimitedException,
 } from './whatsapp-rate-limit.exceptions';
 import { toE164 } from './phone.util';
+import { WhatsappRecipientPolicyService } from './whatsapp-recipient-policy.service';
+import type { WhatsappSendPurpose } from './whatsapp-recipient-policy.types';
 import type {
   OutboundCarousel,
   OutboundCtaUrl,
@@ -69,6 +71,7 @@ const WA_SEND_RETRY_BASE_MS = 400; // linear backoff: 400ms, 800ms between tries
 
 interface SendRateLimitedOptions {
   ctx?: SenderContext;
+  purpose?: WhatsappSendPurpose;
   businessId?: string;
   useControl?: boolean;
   // When true, do NOT enqueue a retry job — used by the retry worker itself so
@@ -90,7 +93,7 @@ interface SendRateLimitedOptions {
  * template (for outside-24h-window in P10).
  *
  * Caller resolves credentials via getTenantContext() or getControlContext().
- * `send()` is the raw transport (no rate limits); feature code should call
+ * `send()` enforces recipient policy without rate limits; feature code should call
  * `sendMessageRateLimited()` instead.
  */
 @Injectable()
@@ -105,7 +108,8 @@ export class WhatsappSenderService {
     // Worker-only contexts may have no retry queue available (we just skip enqueue).
     @Optional()
     @Inject(forwardRef(() => WhatsappSendRetryQueue))
-    private readonly retryQueue?: WhatsappSendRetryQueue,
+    private readonly retryQueue: WhatsappSendRetryQueue | undefined,
+    private readonly recipientPolicy: WhatsappRecipientPolicyService,
   ) {}
 
   async getTenantContext(businessId: string): Promise<SenderContext> {
@@ -118,8 +122,13 @@ export class WhatsappSenderService {
     return { phoneNumberId: creds.phoneNumberId, token: creds.token };
   }
 
-  async getTenantContextForNumber(phoneNumberId: string): Promise<SenderContext> {
-    const creds = await this.credResolver.getCredentialsForPhoneNumber(phoneNumberId);
+  async getTenantContextForNumber(phoneNumberId: string, businessId: string): Promise<SenderContext> {
+    if (!businessId) throw new NotFoundException('Expected WhatsApp business identity is required');
+    const resolved = await this.credResolver.resolveByPhoneNumberId(phoneNumberId);
+    if (!resolved || resolved.businessId !== businessId) {
+      throw new NotFoundException('WhatsApp sender does not belong to the expected business');
+    }
+    const creds = await this.credResolver.getCredentialsForPhoneNumber(phoneNumberId, businessId);
     if (!creds) {
       throw new NotFoundException(
         `Phone number ${phoneNumberId} has no WhatsApp credentials`,
@@ -145,8 +154,16 @@ export class WhatsappSenderService {
     ctx: SenderContext,
     to: string,
     msg: OutboundMessage,
+    purpose?: WhatsappSendPurpose,
   ): Promise<{ messageId: string }> {
     const recipient = toE164(to);
+    const policyContext = {
+      phoneNumberId: ctx.phoneNumberId,
+      to: recipient,
+      messageType: msg.type,
+      purpose,
+    };
+    await this.recipientPolicy.assertCanSend(policyContext);
     const payload = this.buildPayload(recipient, msg);
 
     // Local/dev escape hatch: when WHATSAPP_DEV_LOG_ONLY=true, skip the real
@@ -171,6 +188,8 @@ export class WhatsappSenderService {
     // not the whole agent turn, so we don't re-run the LLM or re-send earlier
     // messages.
     for (let attempt = 1; attempt <= WA_SEND_MAX_ATTEMPTS; attempt++) {
+      // A STOP or window expiry during backoff must stop this attempt too.
+      await this.recipientPolicy.assertCanSend(policyContext);
       const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -298,25 +317,37 @@ export class WhatsappSenderService {
     // Default ON; allow opt-out via env.
     const enabled = enabledRaw === undefined || enabledRaw === null ? true : !!enabledRaw;
 
-    // Resolve credentials once — caller may pre-supply ctx so we don't double-fetch.
+    // Verify current ownership even when a caller retained a context. A number
+    // may have been disconnected and connected to another tenant since then.
+    if (opts.ctx && opts.ctx.phoneNumberId !== phoneNumberId) {
+      throw new InternalServerErrorException('WhatsApp sender phoneNumberId does not match context');
+    }
     let ctx: SenderContext;
-    if (opts.ctx) {
-      ctx = opts.ctx;
-    } else if (opts.useControl) {
+    if (opts.useControl) {
       ctx = this.getControlContext();
     } else if (opts.businessId) {
-      ctx = await this.getTenantContext(opts.businessId);
+      ctx = await this.getTenantContextForNumber(phoneNumberId, opts.businessId);
     } else {
       throw new InternalServerErrorException(
-        'sendMessageRateLimited needs either ctx, businessId, or useControl',
+        'sendMessageRateLimited requires an expected business identity or useControl',
       );
     }
 
-    if (!enabled) {
-      return this.send(ctx, customerPhone, payload);
+    if (ctx.phoneNumberId !== phoneNumberId) {
+      throw new InternalServerErrorException('WhatsApp sender phoneNumberId does not match context');
     }
 
     const recipient = toE164(customerPhone);
+    await this.recipientPolicy.assertCanSend({
+      phoneNumberId,
+      to: recipient,
+      messageType: payload.type,
+      purpose: opts.purpose,
+    });
+
+    if (!enabled) {
+      return this.send(ctx, recipient, payload, opts.purpose);
+    }
 
     // (1) Per-tenant minute window.
     const minute = Math.floor(Date.now() / 60_000);
@@ -335,10 +366,12 @@ export class WhatsappSenderService {
       if (!opts.skipRetryEnqueue && this.retryQueue) {
         try {
           await this.retryQueue.enqueue({
+            phoneNumberId,
             businessId: opts.businessId,
             useControl: opts.useControl,
             customerPhone: recipient,
             message: payload,
+            purpose: opts.purpose,
           });
           return { queued: true };
         } catch (err) {
@@ -384,7 +417,7 @@ export class WhatsappSenderService {
       }
     }
 
-    return this.send(ctx, recipient, payload);
+    return this.send(ctx, recipient, payload, opts.purpose);
   }
 
   private buildPayload(recipient: string, msg: OutboundMessage): unknown {

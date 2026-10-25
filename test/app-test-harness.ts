@@ -34,6 +34,23 @@ import { RefundExecuteQueue } from "../src/refunds/queue/refund-execute.queue";
 import { RefundExecuteWorker } from "../src/refunds/queue/refund-execute.worker";
 import { ReceiptSendQueue } from "../src/receipts/queue/receipt-send.queue";
 import { ReceiptSendWorker } from "../src/receipts/queue/receipt-send.worker";
+import { CustomerNotifyQueue } from "../src/queue/customer-notify.queue";
+import { CustomerNotifyWorker } from "../src/reengagement/customer-notify.worker";
+import { OrderCheckoutQueue } from "../src/queue/order-checkout.queue";
+import { OrderCheckoutWorker } from "../src/catalog/queue/order-checkout.worker";
+import { CoexistenceSyncQueue } from "../src/whatsapp/coexistence/coexistence-sync.queue";
+import { CoexistenceSyncWorker } from "../src/whatsapp/coexistence/coexistence-sync.worker";
+import { BillingWithdrawalQueue } from "../src/billing/billing.queue";
+import { BillingWithdrawalWorker } from "../src/billing/billing.worker";
+import { BillingDunningQueue } from "../src/billing/billing-dunning.queue";
+import { BillingDunningWorker } from "../src/billing/billing-dunning.worker";
+import { BillingSchedulerService } from "../src/billing/services/billing-scheduler.service";
+import { CatalogSchedulerService } from "../src/catalog/catalog-scheduler.service";
+import { OrderFollowupSchedulerService } from "../src/orders/order-followup-scheduler.service";
+import { RegistrationDeadlineSchedulerService } from "../src/whatsapp/registration-deadline-scheduler.service";
+import { ReconciliationSchedulerService } from "../src/whatsapp/reconciliation-scheduler.service";
+import { ConversationalComponentsService } from "../src/whatsapp/conversational-components.service";
+import { ServiceCatalogService } from "../src/billing/services/service-catalog.service";
 
 type Dict = Record<string, unknown>;
 
@@ -79,6 +96,7 @@ export async function createTestApp(): Promise<TestAppContext> {
   };
   const lifecycle = {
     onModuleInit: jest.fn(),
+    onApplicationBootstrap: jest.fn(),
     onModuleDestroy: jest.fn().mockResolvedValue(undefined),
   };
   const paymentProvider = {
@@ -131,6 +149,16 @@ export async function createTestApp(): Promise<TestAppContext> {
     .useValue(queue)
     .overrideProvider(ReceiptSendQueue)
     .useValue(queue)
+    .overrideProvider(CustomerNotifyQueue)
+    .useValue(queue)
+    .overrideProvider(OrderCheckoutQueue)
+    .useValue(queue)
+    .overrideProvider(CoexistenceSyncQueue)
+    .useValue(queue)
+    .overrideProvider(BillingWithdrawalQueue)
+    .useValue(queue)
+    .overrideProvider(BillingDunningQueue)
+    .useValue(queue)
     .overrideProvider(InboundMessageWorker)
     .useValue(lifecycle)
     .overrideProvider(OrderPaidWorker)
@@ -144,6 +172,30 @@ export async function createTestApp(): Promise<TestAppContext> {
     .overrideProvider(RefundExecuteWorker)
     .useValue(lifecycle)
     .overrideProvider(ReceiptSendWorker)
+    .useValue(lifecycle)
+    .overrideProvider(CustomerNotifyWorker)
+    .useValue(lifecycle)
+    .overrideProvider(OrderCheckoutWorker)
+    .useValue(lifecycle)
+    .overrideProvider(CoexistenceSyncWorker)
+    .useValue(lifecycle)
+    .overrideProvider(BillingWithdrawalWorker)
+    .useValue(lifecycle)
+    .overrideProvider(BillingDunningWorker)
+    .useValue(lifecycle)
+    .overrideProvider(BillingSchedulerService)
+    .useValue(lifecycle)
+    .overrideProvider(CatalogSchedulerService)
+    .useValue(lifecycle)
+    .overrideProvider(OrderFollowupSchedulerService)
+    .useValue(lifecycle)
+    .overrideProvider(RegistrationDeadlineSchedulerService)
+    .useValue(lifecycle)
+    .overrideProvider(ReconciliationSchedulerService)
+    .useValue(lifecycle)
+    .overrideProvider(ConversationalComponentsService)
+    .useValue(lifecycle)
+    .overrideProvider(ServiceCatalogService)
     .useValue(lifecycle)
     .overrideProvider(PAYMENT_PROVIDER)
     .useValue(paymentProvider)
@@ -229,17 +281,18 @@ function createPrismaMock() {
   const businessesByEmail = new Map<string, BusinessRecord>();
   const businessesByPhoneNumberId = new Map<string, BusinessRecord>();
   const conversations = new Map<string, Dict>();
+  const recipientStates = new Map<string, Dict>();
   const messagesByWhatsappId = new Set<string>();
   let businessSeq = 0;
   let organizationSeq = 0;
   let conversationSeq = 0;
   let messageSeq = 0;
 
-  const prisma: Dict = {
+  const prisma = {
     $connect: jest.fn().mockResolvedValue(undefined),
     $disconnect: jest.fn().mockResolvedValue(undefined),
     $queryRaw: jest.fn().mockResolvedValue([{ ok: 1 }]),
-    $transaction: jest.fn(async (input: unknown) => {
+    $transaction: jest.fn(async (input: unknown): Promise<unknown> => {
       if (Array.isArray(input)) return Promise.all(input);
       return (input as (tx: Dict) => Promise<unknown>)(prisma);
     }),
@@ -273,7 +326,7 @@ function createPrismaMock() {
         });
         return record ? selectFields(record, select) : null;
       }),
-      findUniqueOrThrow: jest.fn(async (args: { where: Dict; select?: Dict }) => {
+      findUniqueOrThrow: jest.fn(async (args: { where: Dict; select?: Dict }): Promise<Dict> => {
         const record = await prisma.business.findUnique(args);
         if (!record) throw new Error("Business not found");
         return record;
@@ -294,20 +347,71 @@ function createPrismaMock() {
       count: jest.fn().mockResolvedValue(0),
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
-      findUnique: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn(async ({ where, select }: { where: Dict; select?: Dict }) => {
+        const record = [...conversations.values()].find((row) => matchesWhere(row, where));
+        return record ? selectFields({ ...record }, select) : null;
+      }),
       update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn(async ({ where, create, select }: { where: Dict; create: Dict; select?: Dict }) => {
-        const keyValue = where.businessId_customerPhone as {
-          businessId: string;
-          customerPhone: string;
-        };
-        const key = `${keyValue.businessId}:${keyValue.customerPhone}`;
+      updateMany: jest.fn(async ({ where, data }: { where: Dict; data: Dict }) => {
+        let count = 0;
+        for (const record of conversations.values()) {
+          if (matchesWhere(record, where)) {
+            Object.assign(record, data);
+            count++;
+          }
+        }
+        return { count };
+      }),
+      upsert: jest.fn(async ({ where, create, update, select }: {
+        where: Dict; create: Dict; update?: Dict; select?: Dict;
+      }) => {
+        const identity = where.businessId_channel_customerRef_phoneNumberId as Dict;
+        const key = JSON.stringify([
+          identity.businessId, identity.channel, identity.customerRef, identity.phoneNumberId,
+        ]);
         let record = conversations.get(key);
         if (!record) {
-          record = { id: `conv_${++conversationSeq}`, ...create };
+          record = { id: `conv_${++conversationSeq}`, lastCustomerMessageAt: null, ...create };
           conversations.set(key, record);
+        } else {
+          Object.assign(record, update);
         }
-        return selectFields(record, select);
+        return selectFields({ ...record }, select);
+      }),
+    },
+    whatsappRecipientState: {
+      findUnique: jest.fn(async ({ where, select }: { where: Dict; select?: Dict }) => {
+        const identity = where.phoneNumberId_recipientPhone as Dict;
+        const record = recipientStates.get(JSON.stringify([identity.phoneNumberId, identity.recipientPhone]));
+        return record ? selectFields({ ...record }, select) : null;
+      }),
+      upsert: jest.fn(async ({ where, create, update }: { where: Dict; create: Dict; update: Dict }) => {
+        const identity = where.phoneNumberId_recipientPhone as Dict;
+        const key = JSON.stringify([identity.phoneNumberId, identity.recipientPhone]);
+        let record = recipientStates.get(key);
+        if (!record) {
+          record = {
+            lastInboundAt: null,
+            optedInAt: null,
+            optedOutAt: null,
+            subscriptionChangedAt: null,
+            ...create,
+          };
+          recipientStates.set(key, record);
+        } else {
+          Object.assign(record, update);
+        }
+        return { ...record };
+      }),
+      updateMany: jest.fn(async ({ where, data }: { where: Dict; data: Dict }) => {
+        let count = 0;
+        for (const record of recipientStates.values()) {
+          if (matchesWhere(record, where)) {
+            Object.assign(record, data);
+            count++;
+          }
+        }
+        return { count };
       }),
     },
     message: {
@@ -497,7 +601,6 @@ function makeBusinessRecord(id: string, data: Dict): BusinessRecord {
   return {
     id,
     organizationId: String(data.organizationId ?? "org_1"),
-    ownerEmail,
     ownerPhone: String(data.ownerPhone ?? "+2348012345678"),
     ownerName: String(data.ownerName ?? "Jane Owner"),
     businessName: String(data.businessName ?? "Jane Stores"),
@@ -562,6 +665,30 @@ function selectFields<T extends Dict>(record: T, select?: Dict): T {
     if (include) out[key] = record[key];
   }
   return out as T;
+}
+
+/** Only the scalar/date predicates used by the recipient policy and webhook updates. */
+function matchesWhere(record: Dict, where: Dict): boolean {
+  return Object.entries(where).every(([key, expected]) => {
+    if (key === "OR") {
+      return Array.isArray(expected) && expected.some((branch: Dict) => matchesWhere(record, branch));
+    }
+    const actual = record[key];
+    if (expected instanceof Date) {
+      return actual instanceof Date && actual.getTime() === expected.getTime();
+    }
+    if (expected && typeof expected === "object" && !Array.isArray(expected)) {
+      return Object.entries(expected).every(([operator, value]) => {
+        const lhs = actual instanceof Date ? actual.getTime() : actual;
+        const rhs = value instanceof Date ? value.getTime() : value;
+        if (operator === "lt") return typeof lhs === "number" && typeof rhs === "number" && lhs < rhs;
+        if (operator === "lte") return typeof lhs === "number" && typeof rhs === "number" && lhs <= rhs;
+        if (operator === "equals") return lhs === rhs;
+        throw new Error(`Unsupported test predicate: ${operator}`);
+      });
+    }
+    return actual === expected;
+  });
 }
 
 function genericModel() {

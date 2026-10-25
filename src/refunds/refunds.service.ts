@@ -232,7 +232,7 @@ export class RefundsService {
     const r = await this.prisma.refundRequest.findUnique({
       where: { id: refundRequestId },
       include: {
-        order: { select: { customerPhone: true } },
+        order: { select: { customerPhone: true, conversationId: true } },
       },
     });
     if (!r || r.businessId !== businessId) {
@@ -254,7 +254,18 @@ export class RefundsService {
 
     // Notify the customer — best-effort, never throw out of reject().
     try {
-      const ctx = await this.sender.getTenantContext(businessId);
+      if (!r.order.conversationId) return;
+      const conversation = await this.prisma.conversation.findFirst({
+        where: {
+          id: r.order.conversationId,
+          businessId,
+          customerPhone: r.order.customerPhone,
+          channel: 'WHATSAPP',
+        },
+        select: { phoneNumberId: true },
+      });
+      if (!conversation?.phoneNumberId) return;
+      const ctx = await this.sender.getTenantContextForNumber(conversation.phoneNumberId, businessId);
       await this.sender.sendMessageRateLimited(
         ctx.phoneNumberId,
         r.order.customerPhone,
@@ -262,7 +273,7 @@ export class RefundsService {
           type: 'text',
           body: `Your refund request has been reviewed. ${notes}`,
         },
-        { ctx, businessId },
+        { ctx, businessId, purpose: 'proactive' },
       );
     } catch (err) {
       this.logger.warn(
@@ -442,7 +453,7 @@ export class RefundsService {
   ): Promise<void> {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      select: { customerPhone: true, totalAmount: true },
+      select: { customerPhone: true, totalAmount: true, conversationId: true },
     });
     if (!order) return;
     try {
@@ -453,6 +464,7 @@ export class RefundsService {
       // ({{1}} order #, {{2}} amount) outside it.
       await this.outboundNotifications.sendCustomerTransactional({
         businessId,
+        conversationId: order.conversationId,
         customerPhone: order.customerPhone,
         event: 'REFUND_EXECUTED',
         freeFormText: `Good news — your refund has been processed. Please allow 3–15 business days for the funds to reflect in your account.`,

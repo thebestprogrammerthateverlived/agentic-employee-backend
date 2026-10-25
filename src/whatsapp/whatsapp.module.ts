@@ -21,6 +21,7 @@ import { WebhookHealthController } from './webhook-health.controller';
 import { WebhookHealthService } from './webhook-health.service';
 import { WhatsappWebhookController } from './webhook.controller';
 import { WhatsappSenderService } from './whatsapp-sender.service';
+import { WhatsappRecipientPolicyService } from './whatsapp-recipient-policy.service';
 import { WhatsappSignatureGuard } from './whatsapp-signature.guard';
 import { WhatsappStatusController } from './whatsapp-status.controller';
 import { WhatsappCredentialResolver } from './whatsapp-credential-resolver.service';
@@ -62,6 +63,7 @@ import { TemplateGuardrailsService } from './template-guardrails.service';
   providers: [
     TenantResolverService,
     WhatsappSenderService,
+    WhatsappRecipientPolicyService,
     WhatsappSignatureGuard,
     ControlRouterService,
     MetaGraphService,
@@ -88,6 +90,7 @@ import { TemplateGuardrailsService } from './template-guardrails.service';
   exports: [
     TenantResolverService,
     WhatsappSenderService,
+    WhatsappRecipientPolicyService,
     ControlRouterService,
     MetaGraphService,
     WhatsappStatusService,

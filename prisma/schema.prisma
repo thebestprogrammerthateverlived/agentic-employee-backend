@@ -475,7 +475,7 @@ model Business {
   // Notification preferences (P10). Per NotificationType → enabled channels.
   // Defaults are conservative (EMAIL on for everything; WHATSAPP on for the
   // urgent paths). UI is on the Settings page.
-  notificationPrefs Json @default("{\"ORDER_PAID\":[\"EMAIL\",\"WHATSAPP\"],\"LOW_STOCK\":[\"EMAIL\"],\"OUT_OF_STOCK\":[\"EMAIL\",\"WHATSAPP\"],\"SUPPORT_ESCALATION\":[\"EMAIL\"],\"HUMAN_TAKEOVER_REQUESTED\":[\"EMAIL\",\"WHATSAPP\"],\"REFUND_ESCALATED\":[\"EMAIL\",\"WHATSAPP\"],\"SHIPMENT_DELIVERED\":[\"EMAIL\"],\"RESUME_AGENT_PROMPT\":[\"WHATSAPP\"],\"REFUND_EXECUTED\":[\"WHATSAPP\"]}")
+  notificationPrefs Json @default("{\"ORDER_PAID\":[\"EMAIL\"],\"LOW_STOCK\":[\"EMAIL\"],\"OUT_OF_STOCK\":[\"EMAIL\"],\"SUPPORT_ESCALATION\":[\"EMAIL\"],\"HUMAN_TAKEOVER_REQUESTED\":[\"EMAIL\"],\"REFUND_ESCALATED\":[\"EMAIL\"],\"SHIPMENT_DELIVERED\":[\"EMAIL\"],\"RESUME_AGENT_PROMPT\":[\"EMAIL\"],\"REFUND_EXECUTED\":[\"EMAIL\"]}")
 
   // Outside-24h-window customer messaging (owner-gated, OFF by default). Once
   // the WhatsApp customer-service window has closed, a transactional message to
@@ -1430,4 +1430,17 @@ model MarketingLead {
 
   @@index([refCode])
   @@index([email])
+}
+
+// Recipient permission is scoped to the actual sending WhatsApp number, including
+// the platform control number. No existing contact is implicitly opted in.
+model WhatsappRecipientState {
+  phoneNumberId         String
+  recipientPhone        String
+  lastInboundAt         DateTime?
+  optedOutAt            DateTime?
+  optedInAt             DateTime?
+  subscriptionChangedAt DateTime?
+
+  @@id([phoneNumberId, recipientPhone])
 }

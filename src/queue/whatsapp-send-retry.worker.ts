@@ -10,6 +10,7 @@ import Redis from 'ioredis';
 
 import { WhatsappSenderService } from '../whatsapp/whatsapp-sender.service';
 import { WhatsappRateLimitedException, WhatsappPairCooldownException } from '../whatsapp/whatsapp-rate-limit.exceptions';
+import { WhatsappPolicyBlockedException } from '../whatsapp/whatsapp-recipient-policy.types';
 import { BULLMQ_CONNECTION } from './constants';
 import { WA_SEND_RETRY_QUEUE_NAME, type WhatsappSendRetryPayload } from './whatsapp-send-retry.queue';
 
@@ -51,20 +52,28 @@ export class WhatsappSendRetryWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   private async process(job: Job<WhatsappSendRetryPayload>): Promise<void> {
-    const { businessId, useControl, customerPhone, message } = job.data;
+    const { phoneNumberId, businessId, useControl, customerPhone, message, purpose } = job.data;
+
+    // Old jobs did not retain the actual sender. Never substitute a primary number.
+    if (!phoneNumberId) throw new Error('WhatsApp retry sender phoneNumberId is required');
+    if (!useControl && !businessId) throw new Error('WhatsApp retry expected business identity is required');
 
     const ctx = useControl
       ? this.sender.getControlContext()
-      : await this.sender.getTenantContext(businessId!);
+      : await this.sender.getTenantContextForNumber(phoneNumberId, businessId!);
 
     try {
       await this.sender.sendMessageRateLimited(
-        ctx.phoneNumberId,
+        phoneNumberId,
         customerPhone,
         message,
-        { ctx, businessId, useControl, skipRetryEnqueue: true },
+        { ctx, businessId, useControl, purpose, skipRetryEnqueue: true },
       );
     } catch (err) {
+      if (err instanceof WhatsappPolicyBlockedException) {
+        this.logger.warn(`[WA_POLICY] dropping retry ${job.id}: ${err.reason}`);
+        return;
+      }
       // Pair cooldown on retry → drop quietly. Tenant cap → let BullMQ retry.
       if (err instanceof WhatsappPairCooldownException) {
         this.logger.warn(

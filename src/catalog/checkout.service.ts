@@ -64,7 +64,12 @@ export class CheckoutService {
     });
     if (!business) return;
 
-    const ctx = await this.sender.getTenantContext(businessId);
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, businessId, customerPhone, channel: 'WHATSAPP' },
+      select: { phoneNumberId: true, customerName: true },
+    });
+    if (!conversation?.phoneNumberId) return;
+    const ctx = await this.sender.getTenantContextForNumber(conversation.phoneNumberId, businessId);
 
     if (!business.isLive) {
       await this.send(ctx, businessId, customerPhone, conversationId, {
@@ -114,11 +119,6 @@ export class CheckoutService {
     }));
     const subtotal = items.reduce((sum, it) => sum + it.unitPrice * it.quantity, 0);
 
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
-      select: { customerName: true },
-    });
-
     // Physical goods need a delivery address; SERVICES don't. Mirrors the AI
     // checkout, which requires a delivery address before creating a payment link.
     const needsAddress = business.businessType !== 'SERVICES';
@@ -129,7 +129,7 @@ export class CheckoutService {
       subtotal,
       currency,
       stage: needsAddress ? 'AWAITING_ADDRESS' : 'AWAITING_CONFIRM',
-      customerName: conversation?.customerName ?? undefined,
+      customerName: conversation.customerName ?? undefined,
       createdAt: Date.now(),
     };
 

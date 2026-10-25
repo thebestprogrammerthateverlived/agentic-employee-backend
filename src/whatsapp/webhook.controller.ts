@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -36,6 +37,7 @@ import { WhatsappStatusService } from './whatsapp-status.service';
 import { PhoneLifecycleService } from './phone-lifecycle.service';
 import { CoexistenceSyncQueue } from './coexistence/coexistence-sync.queue';
 import { TemplateGuardrailsService } from './template-guardrails.service';
+import { WhatsappRecipientPolicyService } from './whatsapp-recipient-policy.service';
 
 interface VerifyQuery {
   'hub.mode'?: string;
@@ -69,6 +71,7 @@ export class WhatsappWebhookController {
     private readonly credResolver: WhatsappCredentialResolver,
     private readonly phoneLifecycle: PhoneLifecycleService,
     private readonly templateGuardrails: TemplateGuardrailsService,
+    private readonly recipientPolicy: WhatsappRecipientPolicyService,
   ) {}
 
   /**
@@ -88,9 +91,9 @@ export class WhatsappWebhookController {
     ) {
       return q['hub.challenge'];
     }
-    // Throwing 400 here would be picked up by GlobalExceptionFilter; Meta
-    // documents 400 as the correct response on failed verification.
-    throw new ServiceUnavailableException('Verify token mismatch');
+    // A configured server rejecting an invalid challenge is a client error.
+    // Missing server configuration above remains a service-unavailable error.
+    throw new BadRequestException('Verify token mismatch');
   }
 
   /**
@@ -357,7 +360,7 @@ export class WhatsappWebhookController {
     change: WebhookChange,
   ): Promise<void> {
     const value = change.value as unknown as Record<string, unknown>;
-    const eventName = (value?.event as string) ?? 'unknown';
+    const eventName = typeof value?.event === 'string' ? value.event : 'unknown';
 
     const eventWabaId =
       (value?.waba_info as Record<string, unknown>)?.waba_id as string | undefined;
@@ -428,6 +431,13 @@ export class WhatsappWebhookController {
       eventType: `account_update:${eventName}`,
       signatureValid: true,
       summary: `event=${eventName}`,
+      details: {
+        ...(lookupWabaId ? { wabaId: lookupWabaId } : {}),
+        event: eventName.slice(0, 100),
+        ...(typeof (value?.violation_info as Record<string, unknown> | undefined)?.violation_type === 'string'
+          ? { violationType: String((value.violation_info as Record<string, unknown>).violation_type).slice(0, 100) }
+          : {}),
+      },
     });
   }
 
@@ -500,10 +510,38 @@ export class WhatsappWebhookController {
       );
       return;
     }
+
+    const recipient = toE164(msg.from);
+    const senderPhoneNumberId = surface.kind === 'control'
+      ? surface.controlPhoneNumberId : surface.phoneNumberId;
+    const timestamp = Number(msg.timestamp);
+    // Delayed/replayed webhooks must not open a fresh 24-hour window at processing time.
+    if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp * 1000 > Date.now() + 60_000) {
+      this.logger.warn(`Ignoring inbound message with invalid timestamp: ${msg.id}`);
+      return;
+    }
+    const inboundAt = new Date(Math.min(timestamp * 1000, Date.now()));
+    await this.recipientPolicy.recordInbound(senderPhoneNumberId, recipient, inboundAt);
+
+    const command = msg.type === 'text' ? this.subscriptionCommand(msg.text?.body ?? '') : null;
+    if (command !== null) {
+      await this.recipientPolicy.setSubscription(senderPhoneNumberId, recipient, command, inboundAt);
+      await this.events.record(surface.kind === 'tenant' ? surface.businessId : APP_LEVEL_BUSINESS_ID, {
+        eventType: command ? 'recipient_subscribed' : 'recipient_unsubscribed',
+        signatureValid: true,
+        summary: `phoneNumberId=${senderPhoneNumberId}`,
+      });
+      // No model, tools, reminder, or outbound acknowledgment is needed for a consent command.
+      return;
+    }
+    const recipientState = await this.recipientPolicy.getState(senderPhoneNumberId, recipient);
+    if (recipientState?.optedOutAt) return;
+
     if (surface.kind === 'control') {
       await this.inboundQueue.enqueue({
         surface: 'control',
-        ownerPhone: toE164(msg.from),
+        ownerPhone: recipient,
+        phoneNumberId: senderPhoneNumberId,
         messageId: msg.id,
         whatsappMessageId: msg.id,
         messageType: msg.type,
@@ -545,10 +583,17 @@ export class WhatsappWebhookController {
         customerRef: customerPhone,
         customerPhone,
         phoneNumberId: pnId,
-        lastCustomerMessageAt: new Date(),
+        lastCustomerMessageAt: inboundAt,
       },
-      update: { lastCustomerMessageAt: new Date() },
+      update: {},
       select: { id: true },
+    });
+    await this.prisma.conversation.updateMany({
+      where: {
+        id: conversation.id,
+        OR: [{ lastCustomerMessageAt: null }, { lastCustomerMessageAt: { lt: inboundAt } }],
+      },
+      data: { lastCustomerMessageAt: inboundAt },
     });
 
     // Media download flow (image only for now — used by refund proof). Fetched
@@ -657,6 +702,20 @@ export class WhatsappWebhookController {
           ? `[image] ${msg.image?.caption ?? ''} attachment=${attachments[0].url.slice(0, 64)}…`
           : this.contentFor(msg),
     });
+  }
+
+  private subscriptionCommand(content: string): boolean | null {
+    const command = content.trim().toLowerCase().replace(/[’‘]/g, "'")
+      .replace(/^\//, '').replace(/[.!?,]+$/, '').replace(/\s+/g, ' ').trim();
+    // Anchored request patterns avoid turning quoted complaints or order
+    // cancellations into a global messaging preference change.
+    const request = command.replace(/^please /, '').replace(/ please$/, '');
+    if (/^(stop|unsubscribe)(?: (?:me|all(?: messages)?|messaging me|contacting me|sending(?: me)?(?: any)?(?: more)? messages))?(?: (?:now|again))?$/.test(request) ||
+        /^(?:do not|don't|dont|never) (?:message|contact|text) me(?: again| anymore| any more)?$/.test(request) ||
+        /^(?:do not|don't|dont) send me(?: any)?(?: more)? messages$/.test(request) ||
+        /^(?:no more (?:messages|texts)|cancel messages)$/.test(request)) return false;
+    if (/^(start|subscribe)$/.test(command)) return true;
+    return null;
   }
 
   /**

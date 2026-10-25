@@ -144,10 +144,14 @@ export class WhatsappCredentialResolver {
 
   async getCredentialsForPhoneNumber(
     phoneNumberId: string,
+    expectedBusinessId?: string,
   ): Promise<WhatsappCredentials | null> {
     if (this.useNewSchema) {
       const pn = await this.prisma.phoneNumber.findUnique({
-        where: { phoneNumberId },
+        where: {
+          phoneNumberId,
+          ...(expectedBusinessId ? { whatsappAccount: { businessId: expectedBusinessId } } : {}),
+        },
         select: {
           id: true,
           whatsappAccountId: true,
@@ -171,7 +175,10 @@ export class WhatsappCredentialResolver {
       }
     }
     const biz = await this.prisma.business.findUnique({
-      where: { whatsappPhoneNumberId: phoneNumberId },
+      where: {
+        whatsappPhoneNumberId: phoneNumberId,
+        ...(expectedBusinessId ? { id: expectedBusinessId } : {}),
+      },
       select: {
         whatsappTokenEnc: true,
         whatsappWabaId: true,

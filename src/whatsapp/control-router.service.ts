@@ -205,6 +205,31 @@ export class ControlRouterService {
         },
         select: { id: true },
       });
+      const hasStockReview =
+        (await this.redis.exists(`agent:stock:state:${business.id}`)) > 0;
+      // Explicit human requests always take priority. A bare NO answers the
+      // support offer only when it cannot be a stock/resume confirmation.
+      const supportReply = await this.supportAgent.tryHandleHumanEscalation(
+        business.id,
+        data.content,
+        { allowNegativeReply: !hasPending && !hasStockReview },
+      );
+      if (supportReply !== null) {
+        try {
+          const ctx = this.sender.getControlContext();
+          await this.sender.sendMessageRateLimited(
+            ctx.phoneNumberId,
+            senderPhone,
+            { type: 'text', body: supportReply },
+            { ctx, useControl: true },
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[control] support escalation reply failed for ${senderPhone}: ${(err as Error).message}`,
+          );
+        }
+        return;
+      }
       if (hasPending && this.looksLikeResumeReply(data.content)) {
         const result = await this.takeover.processOwnerResumeReply(
           business.id,

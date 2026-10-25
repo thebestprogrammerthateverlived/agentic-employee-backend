@@ -388,7 +388,7 @@ export class TakeoverService {
     }
     const conv = await this.prisma.conversation.findUnique({
       where: { id: conversationId },
-      select: { id: true, businessId: true, channel: true, customerPhone: true },
+      select: { id: true, businessId: true, channel: true, customerPhone: true, phoneNumberId: true },
     });
     if (!conv) throw new NotFoundException('Conversation not found');
     if (conv.businessId !== ownerUserId) {
@@ -405,13 +405,17 @@ export class TakeoverService {
       );
     }
     const customerPhone = conv.customerPhone;
+    if (!conv.phoneNumberId) {
+      throw new BadRequestException('This conversation has no WhatsApp sending number');
+    }
+    const ctx = await this.sender.getTenantContextForNumber(conv.phoneNumberId, conv.businessId);
 
     try {
       await this.sender.sendMessageRateLimited(
-        (await this.sender.getTenantContext(conv.businessId)).phoneNumberId,
+        ctx.phoneNumberId,
         customerPhone,
         { type: 'text', body },
-        { businessId: conv.businessId },
+        { ctx, businessId: conv.businessId },
       );
     } catch (err) {
       this.logger.error(

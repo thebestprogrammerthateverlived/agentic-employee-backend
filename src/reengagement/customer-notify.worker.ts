@@ -49,8 +49,14 @@ export class CustomerNotifyWorker implements OnModuleInit, OnModuleDestroy {
   private async process(data: CustomerNotifyJobPayload): Promise<void> {
     const { businessId, customerPhone, conversationId, text } = data;
 
-    if (data.requireOpenWindow !== false) {
-      const open = await this.window.isOpen(businessId, customerPhone);
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, businessId, customerPhone, channel: 'WHATSAPP' },
+      select: { phoneNumberId: true },
+    });
+    if (!conversation?.phoneNumberId) return;
+    const ctx = await this.sender.getTenantContextForNumber(conversation.phoneNumberId, businessId);
+    {
+      const open = await this.window.isOpen(ctx.phoneNumberId, customerPhone);
       if (!open) {
         this.logger.debug(
           `[customer.notify ${businessId}] 24h window closed for ${customerPhone} — skipping ${data.kind ?? ''}`,
@@ -59,16 +65,15 @@ export class CustomerNotifyWorker implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const ctx = await this.sender.getTenantContext(businessId);
-    await this.prisma.message.create({
-      data: { conversationId, role: 'ASSISTANT', content: text, messageType: 'text' },
-    });
     await this.sender.sendMessageRateLimited(
       ctx.phoneNumberId,
       customerPhone,
       { type: 'text', body: text },
-      { ctx, businessId },
+      { ctx, businessId, purpose: 'proactive' },
     );
+    await this.prisma.message.create({
+      data: { conversationId, role: 'ASSISTANT', content: text, messageType: 'text' },
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
