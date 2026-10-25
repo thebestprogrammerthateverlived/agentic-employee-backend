@@ -99,12 +99,28 @@ describe('WhatsappRecipientPolicyService durable permission', () => {
     expect((await service.getState(phoneNumberId, recipient))?.lastInboundAt).toEqual(at(-HOUR));
   });
 
-  it('clamps small future skew to receipt time and rejects distant future or invalid timestamps', async () => {
+  it('preserves signed future skew and rejects distant future or invalid timestamps', async () => {
     await service.recordInbound(phoneNumberId, recipient, at(30_000));
-    expect((await service.getState(phoneNumberId, recipient))?.lastInboundAt).toEqual(NOW);
+    expect((await service.getState(phoneNumberId, recipient))?.lastInboundAt).toEqual(at(30_000));
+    await expect(service.assertCanSend(context())).rejects.toMatchObject({ reason: 'window_closed' });
     await expect(service.recordInbound('future', recipient, at(60_001))).rejects.toMatchObject({ status: 400 });
     await expect(service.recordInbound('future', recipient, new Date('invalid'))).rejects.toMatchObject({ status: 400 });
     expect(await service.getState('future', recipient)).toBeNull();
+  });
+
+  it('keeps STOP for replayed equal signed future timestamps as receipt time advances', async () => {
+    const signedAt = at(30_000);
+    await service.recordInbound(phoneNumberId, recipient, signedAt);
+    await service.setSubscription(phoneNumberId, recipient, true, signedAt);
+    jest.advanceTimersByTime(1_000);
+    await service.setSubscription(phoneNumberId, recipient, false, signedAt);
+    jest.advanceTimersByTime(1_000);
+    await service.recordInbound(phoneNumberId, recipient, signedAt);
+    await service.setSubscription(phoneNumberId, recipient, true, signedAt);
+    expect(await service.getState(phoneNumberId, recipient)).toMatchObject({
+      lastInboundAt: signedAt, subscriptionChangedAt: signedAt, optedOutAt: signedAt, optedInAt: null,
+    });
+    await expect(service.assertCanSend(context('template'))).rejects.toMatchObject({ reason: 'opted_out' });
   });
 
   it('keeps STOP across service restarts and ordinary incoming messages', async () => {

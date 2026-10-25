@@ -40,6 +40,12 @@ describe('WhatsApp send retry sender identity', () => {
     expect(sender.getTenantContext).not.toHaveBeenCalled();
   });
 
+  it('drops old template retries lacking current event authorization instead of trusting former approval', async () => {
+      await process({ ...payload, message: { type: 'template', templateName: 'formerly_approved', language: 'en_US' } });
+      expect(sender.sendMessageRateLimited).not.toHaveBeenCalled();
+      expect(sender.getTenantContextForNumber).not.toHaveBeenCalled();
+  });
+
   it('drops a retry blocked by updated recipient policy', async () => {
     sender.sendMessageRateLimited.mockRejectedValue(new WhatsappPolicyBlockedException('opted_out'));
     await expect(process(payload)).resolves.toBeUndefined();

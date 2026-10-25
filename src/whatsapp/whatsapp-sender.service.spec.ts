@@ -89,6 +89,15 @@ describe('WhatsappSenderService mandatory recipient policy', () => {
     }));
   });
 
+  it('never detaches configured templates into retries without delivery authorization context', async () => {
+    redis.incr.mockResolvedValue(31);
+    await expect(sender(true).sendMessageRateLimited(ctx.phoneNumberId, to,
+      { type: 'template', templateName: 'configured_payment', language: 'en_US' },
+      { businessId: 'business', purpose: 'proactive' })).rejects.toThrow(/rate limit/i);
+    expect(retryQueue.enqueue).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('rechecks policy before every transient transport retry', async () => {
     jest.useFakeTimers();
     fetchMock.mockResolvedValueOnce(new Response('{"error":{"code":131000}}', { status: 500 }));
@@ -97,6 +106,19 @@ describe('WhatsappSenderService mandatory recipient policy', () => {
     });
     const pending = sender().send(ctx, to, message);
     const assertion = expect(pending).rejects.toThrow('window_closed');
+    await jest.runAllTimersAsync();
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks expected merchant before a transport retry after reassignment', async () => {
+    jest.useFakeTimers();
+    fetchMock.mockImplementation(async () => {
+      credentials.resolveByPhoneNumberId.mockResolvedValue({ businessId: 'different-business', phoneNumberId: ctx.phoneNumberId });
+      return new Response('{"error":{"code":131000}}', { status: 500 });
+    });
+    const pending = sender().sendMessageRateLimited(ctx.phoneNumberId, to, message, { businessId: 'business' });
+    const assertion = expect(pending).rejects.toThrow(/business|belong/i);
     await jest.runAllTimersAsync();
     await assertion;
     expect(fetchMock).toHaveBeenCalledTimes(1);

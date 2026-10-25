@@ -58,6 +58,14 @@ export class WhatsappSendRetryWorker implements OnModuleInit, OnModuleDestroy {
     if (!phoneNumberId) throw new Error('WhatsApp retry sender phoneNumberId is required');
     if (!useControl && !businessId) throw new Error('WhatsApp retry expected business identity is required');
 
+    // Existing generic jobs have no transactional event/mapping authorization.
+    // Never reuse a template's former approval after merchant settings or Meta
+    // status changed. New template sends also never enter this detached queue.
+    if (message.type === 'template') {
+      this.logger.warn(`[WA_POLICY] dropping detached template retry ${job.id}`);
+      return;
+    }
+
     const ctx = useControl
       ? this.sender.getControlContext()
       : await this.sender.getTenantContextForNumber(phoneNumberId, businessId!);

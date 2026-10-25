@@ -520,7 +520,7 @@ export class WhatsappWebhookController {
       this.logger.warn(`Ignoring inbound message with invalid timestamp: ${msg.id}`);
       return;
     }
-    const inboundAt = new Date(Math.min(timestamp * 1000, Date.now()));
+    const inboundAt = new Date(timestamp * 1000);
     await this.recipientPolicy.recordInbound(senderPhoneNumberId, recipient, inboundAt);
 
     const command = msg.type === 'text' ? this.subscriptionCommand(msg.text?.body ?? '') : null;

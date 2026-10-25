@@ -89,12 +89,13 @@ export class WhatsappRecipientPolicyService {
   private eventTime(receivedAt: Date): Date {
     const timestamp = receivedAt?.getTime();
     const now = Date.now();
-    // Small webhook clock skew is bounded at receipt time; it cannot extend a
-    // window into the future. Distant future / malformed events fail closed.
+    // Preserve the authenticated event time for ordering. Clamping to receipt
+    // time would let a replayed START defeat STOP at the same signed timestamp.
+    // Future-dated states do not open a window (hasOpenWhatsappWindow fails closed).
     if (!Number.isFinite(timestamp) || timestamp > now + 60_000 || timestamp < 0) {
       throw new BadRequestException('Invalid WhatsApp inbound event timestamp');
     }
-    return new Date(Math.min(timestamp, now));
+    return new Date(timestamp);
   }
 
   private async ensureState(identity: { phoneNumberId: string; recipientPhone: string }): Promise<void> {

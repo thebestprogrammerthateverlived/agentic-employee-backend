@@ -74,6 +74,17 @@ describe('WhatsApp inbound recipient policy', () => {
     expect(queue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ phoneNumberId: 'sender-a' }));
   });
 
+  it('passes the unchanged signed future timestamp through advancing receipt times', async () => {
+    const { controller, policy } = setup();
+    const signedAt = new Date(at.getTime() + 30_000);
+    for (const command of ['START', 'STOP', 'START']) {
+      await controller.inbound(body(command, String(signedAt.getTime() / 1000)) as never);
+      jest.advanceTimersByTime(1_000);
+    }
+    expect(policy.setSubscription.mock.calls.map((call) => call[3])).toEqual([signedAt, signedAt, signedAt]);
+    expect(policy.recordInbound.mock.calls.map((call) => call[2])).toEqual([signedAt, signedAt, signedAt]);
+  });
+
   it('does not restart the agent when an opted-out person sends another message', async () => {
     const { controller, queue, policy } = setup();
     policy.getState.mockResolvedValue({ optedOutAt: at });

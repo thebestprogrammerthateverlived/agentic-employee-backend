@@ -155,6 +155,7 @@ export class WhatsappSenderService {
     to: string,
     msg: OutboundMessage,
     purpose?: WhatsappSendPurpose,
+    expectedBusinessId?: string,
   ): Promise<{ messageId: string }> {
     const recipient = toE164(to);
     const policyContext = {
@@ -188,6 +189,14 @@ export class WhatsappSenderService {
     // not the whole agent turn, so we don't re-run the LLM or re-send earlier
     // messages.
     for (let attempt = 1; attempt <= WA_SEND_MAX_ATTEMPTS; attempt++) {
+      // Keep the expected tenant at the final boundary, including backoff. A
+      // context resolved before the first attempt can become stale meanwhile.
+      if (expectedBusinessId) {
+        const owner = await this.credResolver.resolveByPhoneNumberId(ctx.phoneNumberId);
+        if (owner?.businessId !== expectedBusinessId) {
+          throw new NotFoundException('WhatsApp sender no longer belongs to the expected business');
+        }
+      }
       // A STOP or window expiry during backoff must stop this attempt too.
       await this.recipientPolicy.assertCanSend(policyContext);
       const res = await fetch(url, {
@@ -346,7 +355,7 @@ export class WhatsappSenderService {
     });
 
     if (!enabled) {
-      return this.send(ctx, recipient, payload, opts.purpose);
+      return this.send(ctx, recipient, payload, opts.purpose, opts.useControl ? undefined : opts.businessId);
     }
 
     // (1) Per-tenant minute window.
@@ -363,7 +372,7 @@ export class WhatsappSenderService {
       this.logger.warn(
         `[WA_RATE] tenant cap hit phoneNumberId=${phoneNumberId} count=${tenantCount}/${WA_TENANT_PER_MINUTE}`,
       );
-      if (!opts.skipRetryEnqueue && this.retryQueue) {
+      if (payload.type !== 'template' && !opts.skipRetryEnqueue && this.retryQueue) {
         try {
           await this.retryQueue.enqueue({
             phoneNumberId,
@@ -417,7 +426,7 @@ export class WhatsappSenderService {
       }
     }
 
-    return this.send(ctx, recipient, payload, opts.purpose);
+    return this.send(ctx, recipient, payload, opts.purpose, opts.useControl ? undefined : opts.businessId);
   }
 
   private buildPayload(recipient: string, msg: OutboundMessage): unknown {
