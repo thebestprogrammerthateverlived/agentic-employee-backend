@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client";
 import type { PrismaService } from "../common/services/prisma.service";
 import { executeVerifiedTenantErasure } from "./data-deletion-erasure";
+import { WhatsappStatusService } from "../whatsapp/whatsapp-status.service";
 import { DataDeletionService } from "./data-deletion.service";
 import { createHmac } from "node:crypto";
 
@@ -152,32 +153,80 @@ async function main() {
           ])
             await create(model, { businessId: target.id });
           await create("MarketingLead", { convertedBusinessId: target.id });
-        const beforeErasure = [...created];
+          const beforeErasure = [...created];
           const redis = {
+            set: async () => "OK",
+            eval: async () => 1,
             keys: async () => [
               `agent:${target.id}:state`,
               `agent:${other.id}:state`,
               `agent:${target.id}suffix:state`,
             ],
             del: async (...keys: string[]) => {
-              assert.deepEqual(keys, [`agent:${target.id}:state`]);
+              if (keys.some((key) => key.startsWith("agent:")))
+                assert.deepEqual(keys, [`agent:${target.id}:state`]);
               return keys.length;
             },
           };
           const scopedDb = {
             ...tx,
-            $transaction: async (action: (client: typeof tx) => Promise<void>) => action(tx),
+            $transaction: async (
+              action: ((client: typeof tx) => Promise<void>) | Promise<unknown>[],
+            ) => (Array.isArray(action) ? Promise.all(action) : action(tx)),
           } as unknown as PrismaService;
+          // Exercise the documented sequence: both tenants disconnect first.
+          // Shared sender STOP state must survive even when all current routing links are gone.
+          const disconnect = new WhatsappStatusService(
+            scopedDb,
+            redis as any,
+            {} as any,
+            {} as any,
+            { getCredentialsForBusiness: async () => null } as any,
+            { transitionOnDisconnect: async () => "REGISTERED" } as any,
+          );
+          await disconnect.disconnect(other.id);
+          await disconnect.disconnect(target.id);
+          assert.equal(
+            await tx.phoneNumber.count({ where: { whatsappAccount: { businessId: target.id } } }),
+            0,
+          );
+          assert.equal(
+            (await tx.business.findUniqueOrThrow({ where: { id: target.id } }))
+              .whatsappPhoneNumberId,
+            null,
+          );
+          assert.equal(
+            await tx.whatsappPhoneAssociation.count({ where: { businessId: target.id } }),
+            2,
+          );
+          assert.equal(
+            await tx.whatsappPhoneAssociation.count({ where: { businessId: other.id } }),
+            1,
+          );
+          assert.equal(
+            await tx.whatsappRecipientState.count(),
+            2,
+            "ordinary disconnect must not erase STOP state",
+          );
           await executeVerifiedTenantErasure(scopedDb, redis as any, target.id, {
             supportCaseReference: "synthetic-case",
             operatorReference: "synthetic-operator",
             proofOfAccountControlReviewed: true,
             retentionAndLegalHoldsCleared: true,
             tenantWorkPausedAndDrained: true,
+            historicalSenderScopeReconciled: true,
             verifiedUserIds: [sharedUser.id, orphanUser.id],
           });
           assert.equal(await tx.business.count({ where: { id: target.id } }), 0);
           assert.equal(await tx.business.count({ where: { id: other.id } }), 1);
+          assert.equal(
+            await tx.whatsappPhoneAssociation.count({ where: { businessId: target.id } }),
+            0,
+          );
+          assert.equal(
+            await tx.whatsappPhoneAssociation.count({ where: { businessId: other.id } }),
+            1,
+          );
           assert.equal(await tx.user.count({ where: { id: sharedUser.id } }), 1);
           assert.equal(await tx.user.count({ where: { id: orphanUser.id } }), 0);
           assert.equal(

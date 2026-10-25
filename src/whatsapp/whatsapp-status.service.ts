@@ -157,15 +157,31 @@ export class WhatsappStatusService {
       const creds = await this.credResolver.getCredentialsForBusiness(businessId).catch(() => null);
       const business = await this.prisma.business.findUnique({
         where: { id: businessId },
-        select: { id: true },
+        select: { id: true, whatsappPhoneNumberId: true },
       });
       if (!business) throw new NotFoundException('Business not found');
 
       // Determine the correct onboarding fallback state before clearing creds.
       const disconnectTarget = await this.stateMachine.transitionOnDisconnect(businessId);
 
-      // Dual-write: clear legacy Business columns AND delete new-schema rows.
+      const phones = await this.prisma.phoneNumber.findMany({
+        where: { whatsappAccount: { businessId } },
+        select: { phoneNumberId: true },
+      });
+      const trustedPhoneIds = [
+        ...new Set(
+          [...phones.map((phone) => phone.phoneNumberId), business.whatsappPhoneNumberId].filter(
+            (id): id is string => !!id,
+          ),
+        ),
+      ];
+      // Preserve proven local sender scope atomically with credential removal.
+      // Ordinary disconnect must retain recipient STOP state, including after reconnect.
       await this.prisma.$transaction([
+        this.prisma.whatsappPhoneAssociation.createMany({
+          data: trustedPhoneIds.map((phoneNumberId) => ({ businessId, phoneNumberId })),
+          skipDuplicates: true,
+        }),
         this.prisma.business.update({
           where: { id: businessId },
           data: {

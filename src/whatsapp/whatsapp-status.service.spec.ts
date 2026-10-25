@@ -10,11 +10,18 @@ describe("WhatsApp disconnect authorization clearing", () => {
       });
     const prisma: any = {
       business: {
-        findUnique: jest.fn(async () => ({ id: "tenant-1" })),
+        findUnique: jest.fn(async () => ({
+          id: "tenant-1",
+          whatsappPhoneNumberId: "legacy-phone",
+        })),
         update: operation("business"),
       },
       onboardingAttempt: { updateMany: operation("attempts") },
-      phoneNumber: { deleteMany: operation("phones") },
+      whatsappPhoneAssociation: { createMany: operation("inventory") },
+      phoneNumber: {
+        findMany: jest.fn(async () => [{ phoneNumberId: "bound-phone" }]),
+        deleteMany: operation("phones"),
+      },
       whatsappAccount: { deleteMany: operation("accounts") },
       $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
     };
@@ -76,6 +83,15 @@ describe("WhatsApp disconnect authorization clearing", () => {
       "NX",
     );
     expect(f.redis.eval).toHaveBeenCalled();
+    expect(f.prisma.whatsappPhoneAssociation.createMany).toHaveBeenCalledWith({
+      data: [
+        { businessId: "tenant-1", phoneNumberId: "bound-phone" },
+        { businessId: "tenant-1", phoneNumberId: "legacy-phone" },
+      ],
+      skipDuplicates: true,
+    });
+    expect(f.events.indexOf("inventory")).toBeLessThan(f.events.indexOf("phones"));
+    expect(f.prisma).not.toHaveProperty("whatsappRecipientState"); // no ordinary-disconnect suppression deletion
   });
   it("does not race activation or clear credentials while another activation holds its lease", async () => {
     const f = setup();

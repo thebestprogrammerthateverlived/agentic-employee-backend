@@ -5,6 +5,7 @@ module.exports = {
   testRegex: [],
   testMatch: [
     "<rootDir>/src/tenant/data-deletion.http.spec.ts",
+    "<rootDir>/src/tenant/data-deletion-erasure.spec.ts",
     "<rootDir>/src/whatsapp/whatsapp-status.service.spec.ts",
     "<rootDir>/src/common/filters/global-exception.filter.spec.ts",
   ],

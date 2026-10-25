@@ -345,6 +345,7 @@ model StaffInvite {
 // ---------- Business (tenant) ----------
 
 model Business {
+  whatsappPhoneAssociations WhatsappPhoneAssociation[]
   id             String        @id @default(cuid())
   organizationId String?       @unique // unique now (1:1); drop @unique in Phase 2
   organization   Organization? @relation(fields: [organizationId], references: [id])
@@ -1458,4 +1459,15 @@ model MetaDataRequest {
 
   @@unique([requestDigest, requestType])
   @@index([subjectDigest])
+}
+
+// Trusted local sender bindings retained across disconnect for scoped erasure/STOP protection.
+model WhatsappPhoneAssociation {
+  businessId    String
+  business      Business @relation(fields: [businessId], references: [id])
+  phoneNumberId String
+  createdAt     DateTime @default(now())
+
+  @@id([businessId, phoneNumberId])
+  @@index([phoneNumberId])
 }

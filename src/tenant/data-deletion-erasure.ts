@@ -7,6 +7,7 @@ export interface VerifiedErasureApproval {
   proofOfAccountControlReviewed: true;
   retentionAndLegalHoldsCleared: true;
   tenantWorkPausedAndDrained: true;
+  historicalSenderScopeReconciled: true;
   // Only identities independently verified as included in this erasure scope.
   verifiedUserIds?: string[];
 }
@@ -27,6 +28,7 @@ export async function executeVerifiedTenantErasure(
     approval.proofOfAccountControlReviewed !== true ||
     approval.retentionAndLegalHoldsCleared !== true ||
     approval.tenantWorkPausedAndDrained !== true ||
+    approval.historicalSenderScopeReconciled !== true ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(businessId)
   ) {
     throw new Error("Documented identity, retention and work-drain review required");
@@ -54,11 +56,17 @@ export async function executeVerifiedTenantErasure(
         where: { whatsappAccount: { businessId } },
         select: { phoneNumberId: true },
       });
+      const historicalPhones = await tx.whatsappPhoneAssociation.findMany({
+        where: { businessId },
+        select: { phoneNumberId: true },
+      });
       const phoneIds = [
         ...new Set(
-          [...phones.map((p) => p.phoneNumberId), business.whatsappPhoneNumberId].filter(
-            (id): id is string => !!id,
-          ),
+          [
+            ...phones.map((p) => p.phoneNumberId),
+            ...historicalPhones.map((p) => p.phoneNumberId),
+            business.whatsappPhoneNumberId,
+          ].filter((id): id is string => !!id),
         ),
       ];
       // Retain recipient state for any phone still referenced by another tenant.
@@ -69,7 +77,10 @@ export async function executeVerifiedTenantErasure(
         const sharedAccount = await tx.phoneNumber.count({
           where: { phoneNumberId, whatsappAccount: { businessId: { not: businessId } } },
         });
-        if (!sharedLegacy && !sharedAccount)
+        const sharedHistorical = await tx.whatsappPhoneAssociation.count({
+          where: { phoneNumberId, businessId: { not: businessId } },
+        });
+        if (!sharedLegacy && !sharedAccount && !sharedHistorical)
           await tx.whatsappRecipientState.deleteMany({ where: { phoneNumberId } });
       }
       // Child rows must precede their restrictive parents (including refunds/shipments before orders).
@@ -104,6 +115,7 @@ export async function executeVerifiedTenantErasure(
       await tx.staffInvite.deleteMany({ where: { businessId } });
       // A malformed historical cross-tenant staff-role reference blocks erasure safely.
       await tx.staffRole.deleteMany({ where: { businessId } });
+      await tx.whatsappPhoneAssociation.deleteMany({ where: { businessId } });
       await tx.business.delete({ where: { id: businessId } });
       if (
         business.organizationId &&
