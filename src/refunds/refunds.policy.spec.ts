@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import type { EnvConfig } from '../common/config/env.config';
 
 import { RefundsService } from './refunds.service';
 import { WhatsappRecipientPolicyService } from '../whatsapp/whatsapp-recipient-policy.service';
@@ -42,7 +43,7 @@ describe('Refund rejection original sender and explicit permission', () => {
       getCredentialsForPhoneNumber: jest.fn(async (phoneNumberId: string) => ({ phoneNumberId, token: 'test-token' })),
       resolveByPhoneNumberId: jest.fn().mockResolvedValue({ businessId: 'business-a', phoneNumberId: 'secondary-sender' }),
     };
-    const config = new ConfigService({ WHATSAPP_RATE_LIMIT_ENABLED: false, META_API_VERSION: 'test' });
+    const config = new ConfigService<EnvConfig, true>({ WHATSAPP_RATE_LIMIT_ENABLED: false, META_API_VERSION: 'test' });
     const sender = new WhatsappSenderService(config, {} as any, credentials as any, undefined,
       new WhatsappRecipientPolicyService(prisma));
     service = new RefundsService(prisma, {} as any, sender, config, {} as any, {} as any, {} as any);

@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import type { EnvConfig } from '../common/config/env.config';
 
 import { WhatsappSenderService } from './whatsapp-sender.service';
 import { WhatsappRecipientPolicyService } from './whatsapp-recipient-policy.service';
@@ -16,7 +17,7 @@ describe('WhatsappSenderService mandatory recipient policy', () => {
 
   function sender(rateEnabled = false, recipientPolicy: any = policy): WhatsappSenderService {
     return new WhatsappSenderService(
-      new ConfigService({ WHATSAPP_RATE_LIMIT_ENABLED: rateEnabled, META_API_VERSION: 'test' }),
+      new ConfigService<EnvConfig, true>({ WHATSAPP_RATE_LIMIT_ENABLED: rateEnabled, META_API_VERSION: 'test' }),
       redis as any,
       credentials as any,
       retryQueue as any,
@@ -167,7 +168,7 @@ describe('WhatsappSenderService mandatory recipient policy', () => {
   });
 
   it('checks actual resolver ownership even for a supplied stale context with open window and opt-in', async () => {
-    const config = new ConfigService({ WHATSAPP_RATE_LIMIT_ENABLED: false, META_API_VERSION: 'test', PHONE_NUMBER_SCHEMA_ENABLED: false });
+    const config = new ConfigService<EnvConfig, true>({ WHATSAPP_RATE_LIMIT_ENABLED: false, META_API_VERSION: 'test', PHONE_NUMBER_SCHEMA_ENABLED: false });
     const database = { business: { findUnique: jest.fn().mockResolvedValue({ id: 'business-b' }) } };
     const encryption = { decrypt: jest.fn().mockReturnValue('business-b-token') };
     const resolver = new WhatsappCredentialResolver(database as any, config, encryption as any);
@@ -183,7 +184,7 @@ describe('WhatsappSenderService mandatory recipient policy', () => {
   });
 
   it('does not let a caller label an arbitrary context as the control sender', async () => {
-    const config = new ConfigService({
+    const config = new ConfigService<EnvConfig, true>({
       WHATSAPP_RATE_LIMIT_ENABLED: false, META_API_VERSION: 'test',
       PLATFORM_CONTROL_PHONE_NUMBER_ID: 'actual-control', PLATFORM_CONTROL_TOKEN: 'control-token',
     });
@@ -195,7 +196,7 @@ describe('WhatsappSenderService mandatory recipient policy', () => {
 
   it.each([true, false])('never decrypts a newly reassigned tenant token between ownership and credential reads (new schema %s)', async (newSchema) => {
     let owner = 'business-a';
-    const config = new ConfigService({
+    const config = new ConfigService<EnvConfig, true>({
       WHATSAPP_RATE_LIMIT_ENABLED: false, META_API_VERSION: 'test', PHONE_NUMBER_SCHEMA_ENABLED: newSchema,
     });
     const database = {
